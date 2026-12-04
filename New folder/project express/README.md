@@ -1,16 +1,45 @@
-# React + Vite
+# Pulse AI — PulseWorks AI Workspace
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+A React workspace with an Express API and MongoDB-backed task storage. The API
+supports GET, POST, PUT, and DELETE operations for tasks.
 
-Currently, two official plugins are available:
+## Requirements
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+- Node.js 20.19+ or 22.12+
+- MongoDB running locally, or a MongoDB Atlas connection URI
 
-## React Compiler
+## Configure MongoDB
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+Copy `.env.example` to `.env`, then set `MONGODB_URI` to your MongoDB connection
+string. For MongoDB Atlas, use the URI from your Atlas cluster and keep it only
+in `.env`; do not commit credentials.
 
-## Expanding the ESLint configuration
+The default example connects to a local MongoDB database named `pulse_ai`.
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+## Run locally
+
+```sh
+npm install
+npm run dev
+```
+
+The development command starts the Express API on port 3001 and Vite on its
+development port. Vite proxies `/api` requests to Express. MongoDB must be
+available before the API starts.
+
+## Production
+
+```sh
+npm run build
+npm start
+```
+
+Express serves the production frontend and API. Set `PORT`, `MONGODB_URI`, and
+optionally `MONGODB_DB` in the server environment.
+
+## Checks
+
+```sh
+npm run lint
+npm run build
+```
