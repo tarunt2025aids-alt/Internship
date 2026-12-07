@@ -10,6 +10,7 @@ import {
   login as loginApi,
   logout as logoutApi,
   register as registerApi,
+  summarizeTask as summarizeApiTask,
   updateUserRole as updateApiUserRole,
   updateFile as updateApiFile,
   updateTask as updateApiTask,
@@ -222,9 +223,14 @@ function TasksPage({
   compactView,
   taskSearch,
   onShowCompletedChange,
+  onSummarizeTask,
+  summaryBusy,
+  summaryError,
 }) {
   const [formOpen, setFormOpen] = useState(false)
   const [newTaskTitle, setNewTaskTitle] = useState('')
+  const [taskBrief, setTaskBrief] = useState('')
+  const [taskSummary, setTaskSummary] = useState('')
 
   const visibleTasks = useMemo(() => {
     const query = taskSearch.trim().toLowerCase()
@@ -247,6 +253,15 @@ function TasksPage({
     if (created) {
       setNewTaskTitle('')
       setFormOpen(false)
+    }
+  }
+
+  async function submitTaskSummary(event) {
+    event.preventDefault()
+    setTaskSummary('')
+    const summary = await onSummarizeTask(taskBrief)
+    if (summary) {
+      setTaskSummary(summary)
     }
   }
 
@@ -325,6 +340,41 @@ function TasksPage({
           tone="blue"
           value={`${tasks.length ? Math.round((tasks.filter((task) => task.completed).length / tasks.length) * 100) : 0}%`}
         />
+      </section>
+
+      <section className="panel ai-summary-panel" aria-labelledby="ai-summary-title">
+        <div className="panel-heading">
+          <div>
+            <h2 id="ai-summary-title">AI Task Auto-Summarizer</h2>
+            <p>Turn a long task brief into a concise summary and keep the key actions clear.</p>
+          </div>
+          <span className="ai-summary-badge">AI ASSIST</span>
+        </div>
+        <form className="ai-summary-form" onSubmit={submitTaskSummary}>
+          <label htmlFor="task-brief">Task brief</label>
+          <textarea
+            id="task-brief"
+            maxLength={3000}
+            placeholder="Paste or describe the task, requirements, and important dates…"
+            required
+            rows={4}
+            value={taskBrief}
+            onChange={(event) => setTaskBrief(event.target.value)}
+          />
+          <div className="ai-summary-form-footer">
+            <span>{taskBrief.length}/3000 characters · 10 summaries per 15 minutes</span>
+            <button className="primary-button" disabled={summaryBusy} type="submit">
+              {summaryBusy ? 'Summarizing…' : 'Summarize brief'}
+            </button>
+          </div>
+        </form>
+        {summaryError && <p className="ai-summary-error" role="alert">{summaryError}</p>}
+        {taskSummary && (
+          <div className="ai-summary-result" aria-live="polite">
+            <h3>Summary</h3>
+            <p>{taskSummary}</p>
+          </div>
+        )}
       </section>
 
       <section className="panel task-panel" aria-labelledby="task-list-title">
@@ -829,6 +879,8 @@ function App() {
   const [taskSearch, setTaskSearch] = useState('')
   const [showCompleted, setShowCompleted] = useState(true)
   const [compactView, setCompactView] = useState(false)
+  const [summaryBusy, setSummaryBusy] = useState(false)
+  const [summaryError, setSummaryError] = useState('')
   const isAdmin = currentUser?.role === 'admin'
 
   useEffect(() => {
@@ -994,6 +1046,20 @@ function App() {
       setUsersOperationError(error.message)
     } finally {
       setUsersOperationBusy(false)
+    }
+  }
+
+  async function summarizeTask(text) {
+    setSummaryBusy(true)
+    setSummaryError('')
+    try {
+      return await summarizeApiTask(text)
+    } catch (error) {
+      console.error('Could not summarize task brief.', error)
+      setSummaryError(error.message)
+      return ''
+    } finally {
+      setSummaryBusy(false)
     }
   }
 
@@ -1226,6 +1292,9 @@ function App() {
               compactView={compactView}
               taskSearch={taskSearch}
               onShowCompletedChange={(event) => setShowCompleted(event.target.checked)}
+              onSummarizeTask={summarizeTask}
+              summaryBusy={summaryBusy}
+              summaryError={summaryError}
             />
           )}
           {activePage === 'files' && (

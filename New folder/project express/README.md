@@ -42,6 +42,17 @@ setup, admins can manage roles in the app. Do not expose these values to the
 frontend or commit them. In production, set `APP_ORIGIN` to the exact frontend
 origin and run with `NODE_ENV=production` so the auth cookie is Secure.
 
+## AI task summarizer
+
+Set `OPENAI_API_KEY` on the server to enable the task brief summarizer.
+`OPENAI_MODEL` is optional and defaults to `gpt-4o-mini`. The authenticated
+`POST /api/ai/summarize` proxy accepts task text up to 3,000 characters, sends
+it to the OpenAI Responses API without storing the response, and returns a
+concise summary. Each signed-in user is limited to 10 requests per 15 minutes.
+The API key is never sent to the browser. The rate limit uses the server's
+in-memory store, so deployments with multiple API instances should configure a
+shared rate-limit store before scaling out.
+
 ## Run locally
 
 ```sh
@@ -52,6 +63,7 @@ npm run dev
 The development command starts the Express API on port 3001 and Vite on its
 development port. Vite proxies `/api` requests to Express. Configure
 `MONGODB_URI` and `AUTH_JWT_SECRET` before starting; MongoDB must be available.
+Add `OPENAI_API_KEY` to enable summaries.
 
 ## Production
 
@@ -62,7 +74,7 @@ npm start
 
 Express serves the production frontend and API. Set `PORT`, `MONGODB_URI`,
 `AUTH_JWT_SECRET`, `APP_ORIGIN`, and `NODE_ENV=production`; optionally set
-`MONGODB_DB` and Cloudinary credentials.
+`MONGODB_DB`, `OPENAI_API_KEY`, `OPENAI_MODEL`, and Cloudinary credentials.
 
 ## Checks
 

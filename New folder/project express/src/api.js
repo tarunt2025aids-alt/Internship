@@ -135,6 +135,22 @@ export async function updateUserRole(userId, role) {
   return assertApiUser(user, 'updating a user role')
 }
 
+export async function summarizeTask(text) {
+  const result = await requestApi('/api/ai/summarize', {
+    method: 'POST',
+    body: { text },
+  })
+  if (
+    result === null ||
+    typeof result !== 'object' ||
+    typeof result.summary !== 'string' ||
+    !result.summary.trim()
+  ) {
+    throw new Error('Summarizer API returned an invalid response.')
+  }
+  return result.summary
+}
+
 export async function getTasks({ signal } = {}) {
   const tasks = await requestTasksApi('', { signal })
   if (!Array.isArray(tasks) || !tasks.every(isApiTask)) {
