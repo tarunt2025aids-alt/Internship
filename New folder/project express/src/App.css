@@ -1429,3 +1429,254 @@
     gap: 6px;
   }
 }
+
+.auth-loading {
+  display: grid;
+  min-height: 100vh;
+  place-items: center;
+  color: #777c8b;
+  font-size: 0.85rem;
+}
+
+.auth-screen {
+  display: grid;
+  min-height: 100vh;
+  place-items: center;
+  padding: 24px;
+  background:
+    radial-gradient(circle at 20% 15%, rgba(147, 120, 244, 0.12), transparent 34%),
+    #f5f6fa;
+}
+
+.auth-card {
+  width: min(100%, 430px);
+  padding: 34px;
+  border: 1px solid #e8e9ef;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 16px 50px rgba(34, 39, 57, 0.08);
+}
+
+.auth-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 30px;
+  color: #272c3d;
+  font-size: 1.2rem;
+  font-weight: 750;
+  letter-spacing: -0.045em;
+  text-decoration: none;
+}
+
+.auth-card .overline {
+  margin-bottom: 9px;
+}
+
+.auth-card h1 {
+  margin: 0;
+  color: #252a3b;
+  font-size: 1.55rem;
+  letter-spacing: -0.04em;
+}
+
+.auth-subtitle {
+  margin: 8px 0 24px;
+  color: #888c9a;
+  font-size: 0.76rem;
+  line-height: 1.5;
+}
+
+.auth-form {
+  display: grid;
+  gap: 16px;
+}
+
+.auth-field {
+  display: grid;
+  gap: 7px;
+  color: #555b6b;
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+
+.auth-field input {
+  width: 100%;
+  min-height: 41px;
+  padding: 0 11px;
+  border: 1px solid #e1e3eb;
+  border-radius: 7px;
+  color: #34394a;
+  font: inherit;
+  font-size: 0.76rem;
+}
+
+.auth-field small {
+  color: #969aa7;
+  font-size: 0.62rem;
+  font-weight: 400;
+}
+
+.admin-bootstrap-control {
+  padding: 12px;
+  border: 1px solid #ebeaf1;
+  border-radius: 8px;
+  background: #fafafe;
+}
+
+.admin-bootstrap-control summary {
+  color: #6d62a6;
+  cursor: pointer;
+  font-size: 0.68rem;
+  font-weight: 600;
+}
+
+.admin-bootstrap-control .auth-field {
+  margin-top: 13px;
+}
+
+.auth-error {
+  margin: 0;
+  color: #a4535a;
+  font-size: 0.7rem;
+  line-height: 1.5;
+}
+
+.auth-submit {
+  width: 100%;
+  min-height: 42px;
+}
+
+.auth-switch {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  margin: 22px 0 0;
+  color: #888c9a;
+  font-size: 0.68rem;
+}
+
+.session-user {
+  display: grid;
+  max-width: 210px;
+  gap: 3px;
+  color: #777c8b;
+  font-size: 0.63rem;
+}
+
+.session-user span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-user strong {
+  color: #6952d4;
+  font-size: 0.58rem;
+  font-weight: 650;
+  text-transform: capitalize;
+}
+
+.sign-out-button {
+  white-space: nowrap;
+}
+
+.user-management-panel {
+  margin-bottom: 17px;
+  padding: 20px;
+}
+
+.user-management-list {
+  margin-top: 16px;
+  border-top: 1px solid #eeeff3;
+}
+
+.user-management-row {
+  display: flex;
+  min-height: 62px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  border-bottom: 1px solid #f0f0f4;
+}
+
+.user-management-row:last-child {
+  border-bottom: 0;
+}
+
+.user-management-row > div {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.user-management-row strong {
+  overflow: hidden;
+  color: #3a3f50;
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.user-management-row span {
+  overflow: hidden;
+  color: #969aa7;
+  font-size: 0.63rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.user-management-row select {
+  min-height: 34px;
+  padding: 0 9px;
+  border: 1px solid #e1e3eb;
+  border-radius: 7px;
+  background: #fff;
+  color: #555b6b;
+  font: inherit;
+  font-size: 0.68rem;
+}
+
+.user-management-row select:disabled {
+  background: #f5f5f8;
+  color: #9296a3;
+}
+
+.user-management-status,
+.user-management-error {
+  margin: 14px 0 0;
+  color: #858a98;
+  font-size: 0.68rem;
+}
+
+.user-management-error {
+  color: #a4535a;
+}
+
+.user-management-error-detail {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+@media (max-width: 560px) {
+  .auth-card {
+    padding: 25px 20px;
+  }
+
+  .topbar-status,
+  .session-user span {
+    display: none;
+  }
+
+  .session-user {
+    display: flex;
+    align-items: center;
+  }
+
+  .user-management-panel {
+    padding: 16px;
+  }
+}

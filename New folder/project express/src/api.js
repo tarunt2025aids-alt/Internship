@@ -1,5 +1,7 @@
 const TASKS_API = '/api/tasks'
 const FILES_API = '/api/files'
+const AUTH_API = '/api/auth'
+const USERS_API = '/api/users'
 
 function isApiTask(value) {
   return (
@@ -14,11 +16,15 @@ function isApiTask(value) {
   )
 }
 
-async function requestApi(endpoint, { method = 'GET', body, signal } = {}) {
+async function requestApi(
+  endpoint,
+  { method = 'GET', body, signal, allowUnauthorized = false } = {},
+) {
   const isFormData = body instanceof FormData
   const response = await fetch(endpoint, {
     method,
     signal,
+    credentials: 'same-origin',
     ...(body && !isFormData
       ? {
           headers: { 'Content-Type': 'application/json' },
@@ -28,6 +34,17 @@ async function requestApi(endpoint, { method = 'GET', body, signal } = {}) {
   })
 
   if (!response.ok) {
+    if (allowUnauthorized && response.status === 401) {
+      return null
+    }
+
+    const contentType = response.headers.get('content-type') || ''
+    if (contentType.includes('application/json')) {
+      const payload = await response.json()
+      if (typeof payload.error === 'string') {
+        throw new Error(payload.error)
+      }
+    }
     throw new Error(`API request to ${endpoint} returned ${response.status}.`)
   }
 
@@ -49,6 +66,73 @@ function requestTasksApi(path, options) {
 
 function requestFilesApi(path, options) {
   return requestApi(`${FILES_API}${path}`, options)
+}
+
+function isApiUser(value) {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    typeof value.id === 'string' &&
+    /^[a-f\d]{24}$/i.test(value.id) &&
+    typeof value.name === 'string' &&
+    typeof value.email === 'string' &&
+    ['admin', 'member'].includes(value.role) &&
+    typeof value.createdAt === 'string'
+  )
+}
+
+function assertApiUser(value, action) {
+  if (!isApiUser(value)) {
+    throw new Error(`Authentication API returned an invalid user after ${action}.`)
+  }
+  return value
+}
+
+export async function getCurrentUser({ signal } = {}) {
+  const result = await requestApi(`${AUTH_API}/me`, {
+    signal,
+    allowUnauthorized: true,
+  })
+  if (result === null) {
+    return null
+  }
+  return assertApiUser(result.user, 'loading the session')
+}
+
+export async function register(credentials) {
+  const result = await requestApi(`${AUTH_API}/register`, {
+    method: 'POST',
+    body: credentials,
+  })
+  return assertApiUser(result.user, 'registering')
+}
+
+export async function login(credentials) {
+  const result = await requestApi(`${AUTH_API}/login`, {
+    method: 'POST',
+    body: credentials,
+  })
+  return assertApiUser(result.user, 'signing in')
+}
+
+export async function logout() {
+  await requestApi(`${AUTH_API}/logout`, { method: 'POST' })
+}
+
+export async function getUsers({ signal } = {}) {
+  const users = await requestApi(USERS_API, { signal })
+  if (!Array.isArray(users) || !users.every(isApiUser)) {
+    throw new Error('Users API returned an invalid response.')
+  }
+  return users
+}
+
+export async function updateUserRole(userId, role) {
+  const user = await requestApi(`${USERS_API}/${encodeURIComponent(userId)}/role`, {
+    method: 'PATCH',
+    body: { role },
+  })
+  return assertApiUser(user, 'updating a user role')
 }
 
 export async function getTasks({ signal } = {}) {

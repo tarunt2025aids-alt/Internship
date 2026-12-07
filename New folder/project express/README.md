@@ -25,6 +25,23 @@ URL, name, and metadata. The Files page supports listing, renaming, and deleting
 uploaded files. Upload and delete requests require Cloudinary credentials;
 task CRUD and file listing/renaming continue to work without them.
 
+## Authentication and roles
+
+Registration and login create a seven-day JWT in an HttpOnly, SameSite cookie.
+Set `AUTH_JWT_SECRET` to a private random value of at least 32 bytes. Passwords
+are hashed before storage. Authenticated members and admins share workspace
+tasks and files; admins can view registered users and change member/admin roles
+in Settings. The API checks roles server-side and rejects state-changing
+requests from untrusted origins.
+
+New accounts are members by default. To bootstrap the first admin, configure
+`ADMIN_EMAILS` with the allowed email address(es) and set a private
+`ADMIN_BOOTSTRAP_TOKEN` of at least 32 bytes. The matching allowlisted address
+must enter that token during registration. It can only be used once; after
+setup, admins can manage roles in the app. Do not expose these values to the
+frontend or commit them. In production, set `APP_ORIGIN` to the exact frontend
+origin and run with `NODE_ENV=production` so the auth cookie is Secure.
+
 ## Run locally
 
 ```sh
@@ -33,8 +50,8 @@ npm run dev
 ```
 
 The development command starts the Express API on port 3001 and Vite on its
-development port. Vite proxies `/api` requests to Express. MongoDB must be
-available before the API starts.
+development port. Vite proxies `/api` requests to Express. Configure
+`MONGODB_URI` and `AUTH_JWT_SECRET` before starting; MongoDB must be available.
 
 ## Production
 
@@ -44,8 +61,8 @@ npm start
 ```
 
 Express serves the production frontend and API. Set `PORT`, `MONGODB_URI`,
-`CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET`;
-optionally set `MONGODB_DB`.
+`AUTH_JWT_SECRET`, `APP_ORIGIN`, and `NODE_ENV=production`; optionally set
+`MONGODB_DB` and Cloudinary credentials.
 
 ## Checks
 

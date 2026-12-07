@@ -3,6 +3,10 @@ import express from 'express'
 import { MongoClient, ObjectId } from 'mongodb'
 import { v2 as cloudinary } from 'cloudinary'
 import multer from 'multer'
+import bcrypt from 'bcryptjs'
+import cookieParser from 'cookie-parser'
+import jwt from 'jsonwebtoken'
+import { timingSafeEqual } from 'node:crypto'
 import path from 'node:path'
 
 const app = express()
@@ -10,6 +14,28 @@ const port = Number(process.env.PORT) || 3001
 const mongoUri = process.env.MONGODB_URI
 const databaseName = process.env.MONGODB_DB || 'pulse_ai'
 const mongoClient = mongoUri ? new MongoClient(mongoUri) : null
+const authJwtSecret = process.env.AUTH_JWT_SECRET
+const adminEmails = new Set(
+  (process.env.ADMIN_EMAILS || '')
+    .split(',')
+    .map((email) => email.trim().toLowerCase())
+    .filter(Boolean),
+)
+const adminBootstrapToken = process.env.ADMIN_BOOTSTRAP_TOKEN
+const authCookieName = 'pulse_auth'
+const authCookieMaxAge = 7 * 24 * 60 * 60 * 1000
+const trustedOriginValues = [process.env.APP_ORIGIN]
+if (process.env.NODE_ENV !== 'production') {
+  trustedOriginValues.push(
+    'http://localhost:5173',
+    'http://127.0.0.1:5173',
+    `http://localhost:${port}`,
+    `http://127.0.0.1:${port}`,
+  )
+}
+const trustedOrigins = new Set(
+  trustedOriginValues.filter(Boolean).map((origin) => new URL(origin).origin),
+)
 const cloudinaryConfig = {
   cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
   api_key: process.env.CLOUDINARY_API_KEY,
@@ -22,6 +48,20 @@ const uploadFile = multer({
 })
 
 app.use(express.json({ limit: '10kb' }))
+app.use(cookieParser())
+app.use('/api', (request, _response, next) => {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(request.method)) {
+    next()
+    return
+  }
+
+  if (!trustedOrigins.has(request.get('origin'))) {
+    next(httpError(403, 'Request origin is not allowed.'))
+    return
+  }
+
+  next()
+})
 
 if (cloudinaryConfigured) {
   cloudinary.config(cloudinaryConfig)
@@ -29,6 +69,98 @@ if (cloudinaryConfigured) {
 
 function httpError(status, message) {
   return Object.assign(new Error(message), { status })
+}
+
+function parseUserName(value) {
+  const name = typeof value === 'string' ? value.trim() : ''
+  if (!name || name.length > 80) {
+    throw httpError(400, 'Name must be between 1 and 80 characters.')
+  }
+  return name
+}
+
+function parseEmail(value) {
+  const email = typeof value === 'string' ? value.trim().toLowerCase() : ''
+  if (
+    email.length > 254 ||
+    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+  ) {
+    throw httpError(400, 'Enter a valid email address.')
+  }
+  return email
+}
+
+function parseNewPassword(value) {
+  if (
+    typeof value !== 'string' ||
+    value.length < 12 ||
+    Buffer.byteLength(value, 'utf8') > 72
+  ) {
+    throw httpError(400, 'Password must be at least 12 characters and no more than 72 UTF-8 bytes.')
+  }
+  return value
+}
+
+function parseUserId(value) {
+  if (!/^[a-f\d]{24}$/i.test(value)) {
+    throw httpError(400, 'User ID is invalid.')
+  }
+  return new ObjectId(value)
+}
+
+function serializeUser(user) {
+  return {
+    id: user._id.toString(),
+    name: user.name,
+    email: user.email,
+    role: user.role,
+    createdAt: user.createdAt.toISOString(),
+  }
+}
+
+function cookieOptions() {
+  return {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: 'lax',
+    path: '/',
+  }
+}
+
+function issueAuthCookie(response, user) {
+  const token = jwt.sign(
+    {
+      sub: user._id.toString(),
+      sessionVersion: user.sessionVersion || 0,
+    },
+    authJwtSecret,
+    {
+      algorithm: 'HS256',
+      audience: 'pulse-ai',
+      expiresIn: '7d',
+      issuer: 'pulse-ai',
+    },
+  )
+  response.cookie(authCookieName, token, {
+    ...cookieOptions(),
+    maxAge: authCookieMaxAge,
+  })
+}
+
+function clearAuthCookie(response) {
+  response.clearCookie(authCookieName, cookieOptions())
+}
+
+function matchesSecret(candidate, expected) {
+  if (typeof candidate !== 'string' || typeof expected !== 'string') {
+    return false
+  }
+  const candidateBytes = Buffer.from(candidate)
+  const expectedBytes = Buffer.from(expected)
+  return (
+    candidateBytes.length === expectedBytes.length &&
+    timingSafeEqual(candidateBytes, expectedBytes)
+  )
 }
 
 function requireCloudinaryConfig() {
@@ -131,6 +263,18 @@ async function deleteFromCloudinary(publicId, resourceType) {
 }
 
 async function startServer() {
+  if (!authJwtSecret || Buffer.byteLength(authJwtSecret, 'utf8') < 32) {
+    throw new Error('AUTH_JWT_SECRET must be configured with at least 32 bytes.')
+  }
+  if (process.env.NODE_ENV === 'production' && !process.env.APP_ORIGIN) {
+    throw new Error('APP_ORIGIN must be set to the frontend origin in production.')
+  }
+  if (
+    adminBootstrapToken &&
+    Buffer.byteLength(adminBootstrapToken, 'utf8') < 32
+  ) {
+    throw new Error('ADMIN_BOOTSTRAP_TOKEN must contain at least 32 bytes.')
+  }
   if (!mongoUri || !mongoClient) {
     throw new Error('MONGODB_URI is required. Copy .env.example to .env and configure it.')
   }
@@ -138,6 +282,225 @@ async function startServer() {
   const database = mongoClient.db(databaseName)
   const tasks = database.collection('tasks')
   const files = database.collection('files')
+  const users = database.collection('users')
+  const authBootstrap = database.collection('auth_bootstrap')
+  await users.createIndex({ email: 1 }, { unique: true })
+  await authBootstrap.updateOne(
+    { _id: 'initial-admin' },
+    { $setOnInsert: { used: false } },
+    { upsert: true },
+  )
+  const dummyPasswordHash = await bcrypt.hash('not-a-real-user-password', 12)
+
+  const authenticate = async (request, response, next) => {
+    const token = request.cookies[authCookieName]
+    if (!token) {
+      next(httpError(401, 'Please sign in to continue.'))
+      return
+    }
+
+    let claims
+    try {
+      claims = jwt.verify(token, authJwtSecret, {
+        algorithms: ['HS256'],
+        audience: 'pulse-ai',
+        issuer: 'pulse-ai',
+      })
+    } catch {
+      clearAuthCookie(response)
+      next(httpError(401, 'Your session has expired. Please sign in again.'))
+      return
+    }
+
+    if (typeof claims.sub !== 'string' || !/^[a-f\d]{24}$/i.test(claims.sub)) {
+      clearAuthCookie(response)
+      next(httpError(401, 'Your session is invalid. Please sign in again.'))
+      return
+    }
+
+    const user = await users.findOne({ _id: new ObjectId(claims.sub) })
+    if (
+      !user ||
+      !Number.isInteger(claims.sessionVersion) ||
+      claims.sessionVersion !== (user.sessionVersion || 0)
+    ) {
+      clearAuthCookie(response)
+      next(httpError(401, 'Your session has been revoked. Please sign in again.'))
+      return
+    }
+
+    request.authUser = serializeUser(user)
+    next()
+  }
+
+  const requireAdmin = (request, _response, next) => {
+    if (request.authUser.role !== 'admin') {
+      next(httpError(403, 'Admin access is required.'))
+      return
+    }
+    next()
+  }
+
+  app.post('/api/auth/register', async (request, response) => {
+    if (request.body === null || typeof request.body !== 'object' || Array.isArray(request.body)) {
+      throw httpError(400, 'A registration object is required.')
+    }
+
+    const name = parseUserName(request.body.name)
+    const email = parseEmail(request.body.email)
+    const password = parseNewPassword(request.body.password)
+    const isBootstrapAdmin = adminEmails.has(email)
+    if (isBootstrapAdmin && !adminBootstrapToken) {
+      throw httpError(503, 'Admin bootstrap is not configured on the server.')
+    }
+    if (isBootstrapAdmin && !matchesSecret(request.body.adminToken, adminBootstrapToken)) {
+      throw httpError(403, 'Admin bootstrap credentials are invalid.')
+    }
+    if (!isBootstrapAdmin && request.body.adminToken) {
+      throw httpError(400, 'Admin setup tokens are only accepted for configured admin emails.')
+    }
+
+    if (await users.findOne({ email }, { projection: { _id: 1 } })) {
+      throw httpError(409, 'An account with this email already exists.')
+    }
+
+    const passwordHash = await bcrypt.hash(password, 12)
+    let bootstrapClaimed = false
+    if (isBootstrapAdmin) {
+      const claim = await authBootstrap.updateOne(
+        { _id: 'initial-admin', used: false },
+        { $set: { used: true, email, usedAt: new Date() } },
+      )
+      if (claim.modifiedCount !== 1) {
+        throw httpError(409, 'The initial admin setup has already been used.')
+      }
+      bootstrapClaimed = true
+    }
+
+    const now = new Date()
+    const user = {
+      name,
+      email,
+      passwordHash,
+      role: isBootstrapAdmin ? 'admin' : 'member',
+      sessionVersion: 0,
+      createdAt: now,
+      updatedAt: now,
+    }
+    let result
+    try {
+      result = await users.insertOne(user)
+    } catch (error) {
+      if (bootstrapClaimed) {
+        try {
+          await authBootstrap.updateOne(
+            { _id: 'initial-admin', used: true, email },
+            { $set: { used: false }, $unset: { email: '', usedAt: '' } },
+          )
+        } catch (cleanupError) {
+          console.error('Could not restore the admin bootstrap token.', cleanupError)
+        }
+      }
+      if (error.code === 11000) {
+        throw httpError(409, 'An account with this email already exists.')
+      }
+      throw error
+    }
+
+    const createdUser = { ...user, _id: result.insertedId }
+    issueAuthCookie(response, createdUser)
+    response.status(201).json({ user: serializeUser(createdUser) })
+  })
+
+  app.post('/api/auth/login', async (request, response) => {
+    if (request.body === null || typeof request.body !== 'object' || Array.isArray(request.body)) {
+      throw httpError(400, 'An email and password are required.')
+    }
+    const email = parseEmail(request.body.email)
+    const password = request.body.password
+    if (typeof password !== 'string' || Buffer.byteLength(password, 'utf8') > 72) {
+      throw httpError(400, 'An email and password are required.')
+    }
+
+    const user = await users.findOne({ email })
+    const passwordMatches = await bcrypt.compare(
+      password,
+      user?.passwordHash || dummyPasswordHash,
+    )
+    if (!user || !passwordMatches) {
+      throw httpError(401, 'Email or password is incorrect.')
+    }
+
+    issueAuthCookie(response, user)
+    response.json({ user: serializeUser(user) })
+  })
+
+  app.post('/api/auth/logout', async (request, response) => {
+    const token = request.cookies[authCookieName]
+    if (token) {
+      let claims
+      try {
+        claims = jwt.verify(token, authJwtSecret, {
+          algorithms: ['HS256'],
+          audience: 'pulse-ai',
+          issuer: 'pulse-ai',
+        })
+      } catch {
+        clearAuthCookie(response)
+        response.status(204).end()
+        return
+      }
+
+      if (typeof claims.sub === 'string' && /^[a-f\d]{24}$/i.test(claims.sub)) {
+        await users.updateOne(
+          { _id: new ObjectId(claims.sub) },
+          { $inc: { sessionVersion: 1 } },
+        )
+      }
+    }
+    clearAuthCookie(response)
+    response.status(204).end()
+  })
+
+  app.get('/api/auth/me', authenticate, (request, response) => {
+    response.json({ user: request.authUser })
+  })
+
+  app.get('/api/users', authenticate, requireAdmin, async (_request, response) => {
+    const records = await users.find({}).sort({ email: 1 }).toArray()
+    response.json(records.map(serializeUser))
+  })
+
+  app.patch('/api/users/:id/role', authenticate, requireAdmin, async (request, response) => {
+    const id = parseUserId(request.params.id)
+    const role = request.body?.role
+    if (!['admin', 'member'].includes(role)) {
+      throw httpError(400, 'Role must be admin or member.')
+    }
+
+    const target = await users.findOne({ _id: id })
+    if (!target) {
+      throw httpError(404, 'User was not found.')
+    }
+    if (target.role === 'admin' && role === 'member') {
+      if (target._id.toString() === request.authUser.id) {
+        throw httpError(409, 'You cannot change your own admin role.')
+      }
+      if (await users.countDocuments({ role: 'admin' }) <= 1) {
+        throw httpError(409, 'The last admin cannot be demoted.')
+      }
+    }
+
+    await users.updateOne(
+      { _id: id },
+      { $set: { role, updatedAt: new Date() } },
+    )
+    const updatedUser = await users.findOne({ _id: id })
+    response.json(serializeUser(updatedUser))
+  })
+
+  app.use('/api/tasks', authenticate)
+  app.use('/api/files', authenticate)
 
   app.get('/api/tasks', async (_request, response) => {
     const records = await tasks.find({}).sort({ createdAt: -1, _id: -1 }).toArray()

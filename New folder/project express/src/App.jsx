@@ -3,8 +3,14 @@ import {
   createTask as createApiTask,
   deleteFile as deleteApiFile,
   deleteTask as deleteApiTask,
+  getCurrentUser,
   getFiles,
   getTasks,
+  getUsers,
+  login as loginApi,
+  logout as logoutApi,
+  register as registerApi,
+  updateUserRole as updateApiUserRole,
   updateFile as updateApiFile,
   updateTask as updateApiTask,
   uploadFile as uploadApiFile,
@@ -78,6 +84,127 @@ function Toggle({ checked, onChange, label }) {
     >
       <span />
     </button>
+  )
+}
+
+function AuthPage({ busy, error, onLogin, onRegister, onModeChange }) {
+  const [mode, setMode] = useState('login')
+  const [name, setName] = useState('')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [adminToken, setAdminToken] = useState('')
+  const isRegistering = mode === 'register'
+
+  async function submit(event) {
+    event.preventDefault()
+    if (isRegistering) {
+      await onRegister({
+        name,
+        email,
+        password,
+        adminToken: adminToken || undefined,
+      })
+      return
+    }
+    await onLogin({ email, password })
+  }
+
+  function changeMode(nextMode) {
+    setMode(nextMode)
+    onModeChange()
+  }
+
+  return (
+    <main className="auth-screen">
+      <section className="auth-card" aria-labelledby="auth-title">
+        <a className="auth-brand" href="#/tasks">
+          <span className="pulse-mark" aria-hidden="true">
+            <svg viewBox="0 0 28 28">
+              <path d="M3 15h5l3-8 5 15 3-8h6" />
+            </svg>
+          </span>
+          <span>Pulse<span className="brand-ai"> AI</span></span>
+        </a>
+        <p className="overline">PULSEWORKS AI WORKSPACE</p>
+        <h1 id="auth-title">{isRegistering ? 'Create your account' : 'Welcome back'}</h1>
+        <p className="auth-subtitle">
+          {isRegistering
+            ? 'Register to join the shared workspace.'
+            : 'Sign in to continue to your workspace.'}
+        </p>
+
+        <form className="auth-form" onSubmit={submit}>
+          {isRegistering && (
+            <label className="auth-field">
+              <span>Name</span>
+              <input
+                autoComplete="name"
+                maxLength={80}
+                onChange={(event) => setName(event.target.value)}
+                required
+                value={name}
+              />
+            </label>
+          )}
+          <label className="auth-field">
+            <span>Email</span>
+            <input
+              autoComplete="email"
+              maxLength={254}
+              onChange={(event) => setEmail(event.target.value)}
+              required
+              type="email"
+              value={email}
+            />
+          </label>
+          <label className="auth-field">
+            <span>Password</span>
+            <input
+              autoComplete={isRegistering ? 'new-password' : 'current-password'}
+              maxLength={72}
+              minLength={isRegistering ? 12 : undefined}
+              onChange={(event) => setPassword(event.target.value)}
+              required
+              type="password"
+              value={password}
+            />
+            {isRegistering && <small>Use at least 12 characters.</small>}
+          </label>
+          {isRegistering && (
+            <details className="admin-bootstrap-control">
+              <summary>Initial admin setup</summary>
+              <label className="auth-field">
+                <span>One-time admin setup token</span>
+                <input
+                  autoComplete="off"
+                  maxLength={256}
+                  onChange={(event) => setAdminToken(event.target.value)}
+                  type="password"
+                  value={adminToken}
+                />
+                <small>Only for the configured admin email during initial setup.</small>
+              </label>
+            </details>
+          )}
+          {error && <p className="auth-error" role="alert">{error}</p>}
+          <button className="primary-button auth-submit" disabled={busy} type="submit">
+            {busy ? 'Please wait…' : isRegistering ? 'Create account' : 'Sign in'}
+          </button>
+        </form>
+
+        <p className="auth-switch">
+          {isRegistering ? 'Already have an account?' : 'New to PulseWorks?'}
+          <button
+            className="text-button"
+            disabled={busy}
+            onClick={() => changeMode(isRegistering ? 'login' : 'register')}
+            type="button"
+          >
+            {isRegistering ? 'Sign in' : 'Create an account'}
+          </button>
+        </p>
+      </section>
+    </main>
   )
 }
 
@@ -521,12 +648,75 @@ function AnalyticsPage({ tasks, loadState }) {
   )
 }
 
+function UserManagementPanel({
+  currentUser,
+  users,
+  loadState,
+  loadError,
+  operationError,
+  operationBusy,
+  onRetry,
+  onRoleChange,
+}) {
+  return (
+    <section className="panel user-management-panel" aria-labelledby="user-management-title">
+      <div className="panel-heading">
+        <div>
+          <h2 id="user-management-title">Team access</h2>
+          <p>Admins can manage roles. Members can use the shared workspace.</p>
+        </div>
+      </div>
+      {operationBusy && <p className="user-management-status" role="status">Saving role changes…</p>}
+      {operationError && <p className="user-management-error" role="alert">{operationError}</p>}
+      {loadState === 'loading' && <p className="user-management-status" role="status">Loading users…</p>}
+      {loadState === 'error' && (
+        <div className="user-management-error user-management-error-detail" role="alert">
+          <span>{loadError}</span>
+          <button className="text-button" onClick={onRetry} type="button">Try again</button>
+        </div>
+      )}
+      {loadState === 'success' && users.length === 0 && (
+        <p className="user-management-status">No registered users.</p>
+      )}
+      {loadState === 'success' && users.length > 0 && (
+        <div className="user-management-list">
+          {users.map((user) => (
+            <div className="user-management-row" key={user.id}>
+              <div>
+                <strong>{user.name}</strong>
+                <span>{user.email}</span>
+              </div>
+              <select
+                aria-label={`Role for ${user.email}`}
+                disabled={operationBusy || user.id === currentUser.id}
+                onChange={(event) => onRoleChange(user.id, event.target.value)}
+                value={user.role}
+              >
+                <option value="member">Member</option>
+                <option value="admin">Admin</option>
+              </select>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  )
+}
+
 function SettingsPage({
   showCompleted,
   onShowCompletedChange,
   compactView,
   onCompactViewChange,
   loadState,
+  currentUser,
+  users,
+  usersLoadState,
+  usersLoadError,
+  usersOperationBusy,
+  usersOperationError,
+  onRetryUsers,
+  onUserRoleChange,
 }) {
   return (
     <>
@@ -595,27 +785,71 @@ function SettingsPage({
           never sent to the browser; task and file names are rendered as plain text.
         </p>
       </section>
+
+      {currentUser.role === 'admin' && (
+        <UserManagementPanel
+          currentUser={currentUser}
+          users={users}
+          loadState={usersLoadState}
+          loadError={usersLoadError}
+          operationBusy={usersOperationBusy}
+          operationError={usersOperationError}
+          onRetry={onRetryUsers}
+          onRoleChange={onUserRoleChange}
+        />
+      )}
     </>
   )
 }
 
 function App() {
   const [activePage, setActivePage] = useState(getRouteFromHash)
+  const [authState, setAuthState] = useState('loading')
+  const [currentUser, setCurrentUser] = useState(null)
+  const [authBusy, setAuthBusy] = useState(false)
+  const [authError, setAuthError] = useState('')
   const [tasks, setTasks] = useState([])
   const [files, setFiles] = useState([])
+  const [users, setUsers] = useState([])
   const [loadState, setLoadState] = useState('loading')
   const [filesLoadState, setFilesLoadState] = useState('loading')
+  const [usersLoadState, setUsersLoadState] = useState('loading')
   const [loadError, setLoadError] = useState('')
   const [filesLoadError, setFilesLoadError] = useState('')
+  const [usersLoadError, setUsersLoadError] = useState('')
   const [operationError, setOperationError] = useState('')
   const [operationBusy, setOperationBusy] = useState(false)
   const [fileOperationError, setFileOperationError] = useState('')
   const [fileOperationBusy, setFileOperationBusy] = useState(false)
+  const [usersOperationError, setUsersOperationError] = useState('')
+  const [usersOperationBusy, setUsersOperationBusy] = useState(false)
   const [retryCount, setRetryCount] = useState(0)
   const [filesRetryCount, setFilesRetryCount] = useState(0)
+  const [usersRetryCount, setUsersRetryCount] = useState(0)
   const [taskSearch, setTaskSearch] = useState('')
   const [showCompleted, setShowCompleted] = useState(true)
   const [compactView, setCompactView] = useState(false)
+  const isAdmin = currentUser?.role === 'admin'
+
+  useEffect(() => {
+    const controller = new AbortController()
+
+    async function loadSession() {
+      try {
+        const user = await getCurrentUser({ signal: controller.signal })
+        setCurrentUser(user)
+        setAuthState(user ? 'authenticated' : 'unauthenticated')
+      } catch (error) {
+        if (error.name === 'AbortError') return
+        console.error('Could not verify the current session.', error)
+        setAuthError('Could not reach the authentication service. Check the API and try again.')
+        setAuthState('unauthenticated')
+      }
+    }
+
+    loadSession()
+    return () => controller.abort()
+  }, [])
 
   useEffect(() => {
     function syncRoute() {
@@ -627,6 +861,7 @@ function App() {
   }, [])
 
   useEffect(() => {
+    if (authState !== 'authenticated') return undefined
     const controller = new AbortController()
 
     async function fetchTasks() {
@@ -650,9 +885,10 @@ function App() {
 
     fetchTasks()
     return () => controller.abort()
-  }, [retryCount])
+  }, [authState, retryCount])
 
   useEffect(() => {
+    if (authState !== 'authenticated') return undefined
     const controller = new AbortController()
 
     async function fetchFiles() {
@@ -672,7 +908,94 @@ function App() {
 
     fetchFiles()
     return () => controller.abort()
-  }, [filesRetryCount])
+  }, [authState, filesRetryCount])
+
+  useEffect(() => {
+    if (authState !== 'authenticated' || activePage !== 'settings' || !isAdmin) {
+      return undefined
+    }
+    const controller = new AbortController()
+
+    async function fetchUsers() {
+      setUsersLoadState('loading')
+      setUsersLoadError('')
+      try {
+        const validUsers = await getUsers({ signal: controller.signal })
+        setUsers(validUsers)
+        setUsersLoadState('success')
+      } catch (error) {
+        if (error.name === 'AbortError') return
+        console.error('Could not load workspace users.', error)
+        setUsersLoadError('Could not load users. Check the API connection, then try again.')
+        setUsersLoadState('error')
+      }
+    }
+
+    fetchUsers()
+    return () => controller.abort()
+  }, [activePage, authState, isAdmin, usersRetryCount])
+
+  async function completeAuthentication(action, credentials) {
+    setAuthBusy(true)
+    setAuthError('')
+    try {
+      const user = await action(credentials)
+      setCurrentUser(user)
+      setTasks([])
+      setFiles([])
+      setUsers([])
+      setAuthState('authenticated')
+      return true
+    } catch (error) {
+      console.error('Authentication request failed.', error)
+      setAuthError(error.message)
+      return false
+    } finally {
+      setAuthBusy(false)
+    }
+  }
+
+  function signIn(credentials) {
+    return completeAuthentication(loginApi, credentials)
+  }
+
+  function createAccount(credentials) {
+    return completeAuthentication(registerApi, credentials)
+  }
+
+  async function signOut() {
+    setAuthBusy(true)
+    setAuthError('')
+    try {
+      await logoutApi()
+      setCurrentUser(null)
+      setTasks([])
+      setFiles([])
+      setUsers([])
+      setAuthState('unauthenticated')
+    } catch (error) {
+      console.error('Could not sign out.', error)
+      setAuthError('Could not sign out. Please try again.')
+    } finally {
+      setAuthBusy(false)
+    }
+  }
+
+  async function changeUserRole(userId, role) {
+    setUsersOperationBusy(true)
+    setUsersOperationError('')
+    try {
+      const updatedUser = await updateApiUserRole(userId, role)
+      setUsers((currentUsers) =>
+        currentUsers.map((user) => user.id === userId ? updatedUser : user),
+      )
+    } catch (error) {
+      console.error('Could not update workspace user role.', error)
+      setUsersOperationError(error.message)
+    } finally {
+      setUsersOperationBusy(false)
+    }
+  }
 
   async function toggleTask(task) {
     setOperationBusy(true)
@@ -772,6 +1095,22 @@ function App() {
     }
   }
 
+  if (authState === 'loading') {
+    return <main className="auth-loading" role="status">Checking your session…</main>
+  }
+
+  if (authState !== 'authenticated' || !currentUser) {
+    return (
+      <AuthPage
+        busy={authBusy}
+        error={authError}
+        onLogin={signIn}
+        onRegister={createAccount}
+        onModeChange={() => setAuthError('')}
+      />
+    )
+  }
+
   const currentPageTitle = activePage[0].toUpperCase() + activePage.slice(1)
 
   return (
@@ -822,8 +1161,8 @@ function App() {
           <div className="profile-row">
             <div className="profile-avatar">PW</div>
             <div>
-              <strong>Workspace owner</strong>
-              <span>PulseWorks AI</span>
+              <strong>{currentUser.name}</strong>
+              <span>{currentUser.role}</span>
             </div>
           </div>
         </div>
@@ -852,24 +1191,22 @@ function App() {
                 />
               </label>
             )}
-            {activePage === 'files' && (
-              <FilesPage
-                files={files}
-                loadState={filesLoadState}
-                loadError={filesLoadError}
-                onRetry={() => setFilesRetryCount((count) => count + 1)}
-                onUpload={uploadFile}
-                onRename={renameFile}
-                onDelete={removeFile}
-                operationBusy={fileOperationBusy}
-                operationError={fileOperationError}
-              />
-            )}
             <span className={`topbar-status ${loadState}`}>
               <span />
               {loadState === 'success' ? 'Connected' : loadState === 'loading' ? 'Syncing' : 'Offline'}
             </span>
-            <div className="user-avatar" aria-label="PulseWorks AI user">PW</div>
+            <div className="session-user">
+              <span>{currentUser.email}</span>
+              <strong>{currentUser.role}</strong>
+            </div>
+            <button
+              className="text-button sign-out-button"
+              disabled={authBusy}
+              onClick={signOut}
+              type="button"
+            >
+              Sign out
+            </button>
           </div>
         </header>
 
@@ -891,6 +1228,19 @@ function App() {
               onShowCompletedChange={(event) => setShowCompleted(event.target.checked)}
             />
           )}
+          {activePage === 'files' && (
+            <FilesPage
+              files={files}
+              loadState={filesLoadState}
+              loadError={filesLoadError}
+              onRetry={() => setFilesRetryCount((count) => count + 1)}
+              onUpload={uploadFile}
+              onRename={renameFile}
+              onDelete={removeFile}
+              operationBusy={fileOperationBusy}
+              operationError={fileOperationError}
+            />
+          )}
           {activePage === 'analytics' && (
             <AnalyticsPage tasks={tasks} loadState={loadState} />
           )}
@@ -901,6 +1251,14 @@ function App() {
               compactView={compactView}
               onCompactViewChange={() => setCompactView((value) => !value)}
               loadState={loadState}
+              currentUser={currentUser}
+              users={users}
+              usersLoadState={usersLoadState}
+              usersLoadError={usersLoadError}
+              usersOperationBusy={usersOperationBusy}
+              usersOperationError={usersOperationError}
+              onRetryUsers={() => setUsersRetryCount((count) => count + 1)}
+              onUserRoleChange={changeUserRole}
             />
           )}
 
