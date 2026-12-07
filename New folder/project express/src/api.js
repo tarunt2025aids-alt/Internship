@@ -1,4 +1,5 @@
 const TASKS_API = '/api/tasks'
+const FILES_API = '/api/files'
 
 function isApiTask(value) {
   return (
@@ -13,20 +14,21 @@ function isApiTask(value) {
   )
 }
 
-async function requestTasksApi(path, { method = 'GET', body, signal } = {}) {
-  const response = await fetch(`${TASKS_API}${path}`, {
+async function requestApi(endpoint, { method = 'GET', body, signal } = {}) {
+  const isFormData = body instanceof FormData
+  const response = await fetch(endpoint, {
     method,
     signal,
-    ...(body
+    ...(body && !isFormData
       ? {
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
         }
       : {}),
+    ...(body ? { body: isFormData ? body : JSON.stringify(body) } : {}),
   })
 
   if (!response.ok) {
-    throw new Error(`Tasks API returned ${response.status}.`)
+    throw new Error(`API request to ${endpoint} returned ${response.status}.`)
   }
 
   if (response.status === 204) {
@@ -39,6 +41,14 @@ async function requestTasksApi(path, { method = 'GET', body, signal } = {}) {
   }
 
   return response.json()
+}
+
+function requestTasksApi(path, options) {
+  return requestApi(`${TASKS_API}${path}`, options)
+}
+
+function requestFilesApi(path, options) {
+  return requestApi(`${FILES_API}${path}`, options)
 }
 
 export async function getTasks({ signal } = {}) {
@@ -81,4 +91,54 @@ export async function updateTask(task) {
 
 export async function deleteTask(taskId) {
   await requestTasksApi(`/${encodeURIComponent(taskId)}`, { method: 'DELETE' })
+}
+
+function isApiFile(value) {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    typeof value.id === 'string' &&
+    /^[a-f\d]{24}$/i.test(value.id) &&
+    typeof value.name === 'string' &&
+    value.name.trim().length > 0 &&
+    value.name.length <= 240 &&
+    typeof value.url === 'string' &&
+    typeof value.format === 'string' &&
+    typeof value.bytes === 'number' &&
+    typeof value.contentType === 'string' &&
+    typeof value.createdAt === 'string'
+  )
+}
+
+export async function getFiles({ signal } = {}) {
+  const files = await requestFilesApi('', { signal })
+  if (!Array.isArray(files) || !files.every(isApiFile)) {
+    throw new Error('Files API returned an invalid response.')
+  }
+  return files
+}
+
+export async function uploadFile(file) {
+  const formData = new FormData()
+  formData.append('file', file)
+  const uploadedFile = await requestFilesApi('', { method: 'POST', body: formData })
+  if (!isApiFile(uploadedFile)) {
+    throw new Error('Files API returned an invalid file after uploading it.')
+  }
+  return uploadedFile
+}
+
+export async function updateFile(fileId, name) {
+  const updatedFile = await requestFilesApi(`/${encodeURIComponent(fileId)}`, {
+    method: 'PUT',
+    body: { name },
+  })
+  if (!isApiFile(updatedFile)) {
+    throw new Error('Files API returned an invalid file after updating it.')
+  }
+  return updatedFile
+}
+
+export async function deleteFile(fileId) {
+  await requestFilesApi(`/${encodeURIComponent(fileId)}`, { method: 'DELETE' })
 }

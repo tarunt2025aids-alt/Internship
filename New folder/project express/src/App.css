@@ -781,6 +781,146 @@
   min-height: 38px;
 }
 
+.file-upload-form {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 20px;
+  padding: 18px 20px;
+  border: 1px solid #e7e4f7;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.file-upload-form > label {
+  color: #575c6c;
+  font-size: 0.72rem;
+  font-weight: 650;
+}
+
+.file-upload-form > p {
+  margin: 0;
+  color: #9296a3;
+  font-size: 0.65rem;
+}
+
+.file-upload-controls {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.file-upload-controls input {
+  min-width: 0;
+  flex: 1;
+  color: #777c8b;
+  font-size: 0.7rem;
+}
+
+.file-upload-controls input::file-selector-button {
+  min-height: 36px;
+  margin-right: 10px;
+  padding: 0 11px;
+  border: 1px solid #e4e5eb;
+  border-radius: 7px;
+  background: #fafbfc;
+  color: #555b6b;
+  cursor: pointer;
+  font: inherit;
+}
+
+.files-panel {
+  overflow: hidden;
+}
+
+.files-panel-heading {
+  min-height: 76px;
+  padding: 17px 20px;
+  border-bottom: 1px solid #ececf1;
+}
+
+.file-list {
+  padding: 0 20px;
+}
+
+.file-row {
+  display: flex;
+  min-height: 68px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  border-bottom: 1px solid #f0f0f4;
+}
+
+.file-row:last-child {
+  border-bottom: 0;
+}
+
+.file-details {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+}
+
+.file-details > a {
+  overflow: hidden;
+  color: #3a3f50;
+  font-size: 0.74rem;
+  font-weight: 550;
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-details > a:hover {
+  color: #715bd4;
+  text-decoration: underline;
+}
+
+.file-details > span {
+  color: #a0a3af;
+  font-size: 0.61rem;
+}
+
+.file-actions,
+.file-rename-form {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.file-rename-form {
+  flex-wrap: wrap;
+}
+
+.file-rename-form input {
+  width: min(320px, 45vw);
+  min-width: 120px;
+  height: 32px;
+  padding: 0 9px;
+  border: 1px solid #e4e5eb;
+  border-radius: 6px;
+  color: #34394a;
+  font: inherit;
+  font-size: 0.7rem;
+}
+
+.file-rename-form .text-button,
+.file-actions .text-button {
+  white-space: nowrap;
+}
+
+.file-operation-status,
+.file-operation-error {
+  padding: 10px 20px;
+  border-bottom: 1px solid #f0f0f4;
+  color: #858a98;
+  font-size: 0.68rem;
+}
+
+.file-operation-error {
+  color: #a4535a;
+}
+
 .analytics-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -1264,6 +1404,20 @@
   .new-task-controls input {
     width: 100%;
     flex-basis: 100%;
+  }
+
+  .file-upload-controls {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .file-row {
+    align-items: flex-start;
+    padding: 13px 0;
+  }
+
+  .file-actions {
+    gap: 0;
   }
 
   .api-details {

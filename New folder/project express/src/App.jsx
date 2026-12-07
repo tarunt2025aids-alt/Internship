@@ -1,13 +1,17 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
   createTask as createApiTask,
+  deleteFile as deleteApiFile,
   deleteTask as deleteApiTask,
+  getFiles,
   getTasks,
+  updateFile as updateApiFile,
   updateTask as updateApiTask,
+  uploadFile as uploadApiFile,
 } from './api.js'
 import './App.css'
 
-const ROUTES = ['tasks', 'analytics', 'settings']
+const ROUTES = ['tasks', 'files', 'analytics', 'settings']
 
 function getRouteFromHash() {
   const route = window.location.hash.replace(/^#\/?/, '').split('/')[0]
@@ -15,6 +19,15 @@ function getRouteFromHash() {
 }
 
 function Icon({ name }) {
+  if (name === 'files') {
+    return (
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10z" />
+        <path d="M13 3v7h7M8 14h8M8 17h8" />
+      </svg>
+    )
+  }
+
   if (name === 'tasks') {
     return (
       <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -284,6 +297,144 @@ function TasksPage({
   )
 }
 
+function formatFileSize(bytes) {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function FilesPage({
+  files,
+  loadState,
+  loadError,
+  onRetry,
+  onUpload,
+  onRename,
+  onDelete,
+  operationBusy,
+  operationError,
+}) {
+  const [editingFileId, setEditingFileId] = useState('')
+  const [fileName, setFileName] = useState('')
+
+  async function submitUpload(event) {
+    event.preventDefault()
+    const form = event.currentTarget
+    const file = form.elements.namedItem('upload-file').files[0]
+    if (file && await onUpload(file)) {
+      form.reset()
+    }
+  }
+
+  async function submitRename(event, file) {
+    event.preventDefault()
+    if (await onRename(file.id, fileName)) {
+      setEditingFileId('')
+      setFileName('')
+    }
+  }
+
+  return (
+    <>
+      <section className="page-intro">
+        <div>
+          <p className="overline">YOUR WORKSPACE, IN ONE PLACE</p>
+          <h1>Files</h1>
+          <p className="page-subtitle">Upload files to Cloudinary and manage their saved links.</p>
+        </div>
+      </section>
+
+      <form className="file-upload-form" onSubmit={submitUpload}>
+        <label htmlFor="upload-file">Upload a file</label>
+        <div className="file-upload-controls">
+          <input id="upload-file" name="upload-file" type="file" required />
+          <button className="primary-button" disabled={operationBusy} type="submit">
+            {operationBusy ? 'Uploading…' : 'Upload to Cloudinary'}
+          </button>
+        </div>
+        <p>Files are limited to 10 MB. The uploaded link and file details are saved in MongoDB.</p>
+      </form>
+
+      <section className="panel files-panel" aria-labelledby="file-list-title">
+        <div className="panel-heading files-panel-heading">
+          <div>
+            <h2 id="file-list-title">Uploaded files</h2>
+            <p>{files.length} {files.length === 1 ? 'file' : 'files'} in this workspace</p>
+          </div>
+          <span className={`connection-pill ${loadState}`}>
+            <span />
+            {loadState === 'success' ? 'API connected' : loadState === 'loading' ? 'Connecting' : 'Offline'}
+          </span>
+        </div>
+
+        {operationBusy && <div className="file-operation-status" role="status">Saving file changes…</div>}
+        {operationError && <div className="file-operation-error" role="alert">{operationError}</div>}
+        {loadState === 'loading' && <div className="task-loading" role="status">Loading files from the API…</div>}
+        {loadState === 'error' && (
+          <div className="api-error" role="alert">
+            <span>{loadError}</span>
+            <button className="text-button" type="button" onClick={onRetry}>Try again</button>
+          </div>
+        )}
+        {loadState === 'success' && files.length === 0 && (
+          <div className="task-empty">
+            <h3>No files uploaded yet.</h3>
+            <p>Upload a file to store it in Cloudinary and save its link here.</p>
+          </div>
+        )}
+        {files.length > 0 && (
+          <div className="file-list">
+            {files.map((file) => (
+              <article className="file-row" key={file.id}>
+                <div className="file-details">
+                  {editingFileId === file.id ? (
+                    <form className="file-rename-form" onSubmit={(event) => submitRename(event, file)}>
+                      <input
+                        aria-label={`New name for ${file.name}`}
+                        maxLength={240}
+                        required
+                        value={fileName}
+                        onChange={(event) => setFileName(event.target.value)}
+                      />
+                      <button className="text-button" disabled={operationBusy} type="submit">Save</button>
+                      <button className="text-button" disabled={operationBusy} onClick={() => setEditingFileId('')} type="button">Cancel</button>
+                    </form>
+                  ) : (
+                    <a href={file.url} rel="noreferrer" target="_blank">{file.name}</a>
+                  )}
+                  <span>{file.contentType || file.format || 'File'} · {formatFileSize(file.bytes)}</span>
+                </div>
+                <div className="file-actions">
+                  <button
+                    className="text-button"
+                    disabled={operationBusy}
+                    onClick={() => {
+                      setEditingFileId(file.id)
+                      setFileName(file.name)
+                    }}
+                    type="button"
+                  >
+                    Rename
+                  </button>
+                  <button
+                    aria-label={`Delete file: ${file.name}`}
+                    className="delete-task-button"
+                    disabled={operationBusy}
+                    onClick={() => onDelete(file)}
+                    type="button"
+                  >
+                    ×
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
+    </>
+  )
+}
+
 function AnalyticsPage({ tasks, loadState }) {
   const completed = tasks.filter((task) => task.completed).length
   const open = tasks.length - completed
@@ -362,7 +513,7 @@ function AnalyticsPage({ tasks, loadState }) {
           </div>
           <div className="analytics-source">
             <span className={`source-indicator ${loadState}`} />
-            {loadState === 'success' ? 'Live data from JSONPlaceholder' : loadState === 'loading' ? 'Connecting to task API' : 'API connection unavailable'}
+            {loadState === 'success' ? 'Live data from MongoDB' : loadState === 'loading' ? 'Connecting to task API' : 'API connection unavailable'}
           </div>
         </section>
       </div>
@@ -426,7 +577,7 @@ function SettingsPage({
         <div className="panel-heading">
           <div>
             <h2 id="api-settings-title">Database connection</h2>
-            <p>Task records are stored in MongoDB through the Express API.</p>
+            <p>Task and file records are stored in MongoDB through the Express API.</p>
           </div>
           <span className={`connection-pill ${loadState}`}>
             <span />
@@ -437,11 +588,11 @@ function SettingsPage({
           <div><dt>Database</dt><dd>MongoDB</dd></div>
           <div><dt>Methods</dt><dd>GET · POST · PUT · DELETE</dd></div>
           <div><dt>Credentials</dt><dd>Server-side only</dd></div>
-          <div><dt>Endpoint</dt><dd>/api/tasks</dd></div>
+          <div><dt>Endpoints</dt><dd>/api/tasks · /api/files</dd></div>
         </dl>
         <p className="safe-data-note">
-          Configure MONGODB_URI on the server. Database credentials are never
-          sent to the browser; task text is rendered as plain text.
+          Configure MongoDB and Cloudinary on the server. Their credentials are
+          never sent to the browser; task and file names are rendered as plain text.
         </p>
       </section>
     </>
@@ -451,11 +602,17 @@ function SettingsPage({
 function App() {
   const [activePage, setActivePage] = useState(getRouteFromHash)
   const [tasks, setTasks] = useState([])
+  const [files, setFiles] = useState([])
   const [loadState, setLoadState] = useState('loading')
+  const [filesLoadState, setFilesLoadState] = useState('loading')
   const [loadError, setLoadError] = useState('')
+  const [filesLoadError, setFilesLoadError] = useState('')
   const [operationError, setOperationError] = useState('')
   const [operationBusy, setOperationBusy] = useState(false)
+  const [fileOperationError, setFileOperationError] = useState('')
+  const [fileOperationBusy, setFileOperationBusy] = useState(false)
   const [retryCount, setRetryCount] = useState(0)
+  const [filesRetryCount, setFilesRetryCount] = useState(0)
   const [taskSearch, setTaskSearch] = useState('')
   const [showCompleted, setShowCompleted] = useState(true)
   const [compactView, setCompactView] = useState(false)
@@ -494,6 +651,28 @@ function App() {
     fetchTasks()
     return () => controller.abort()
   }, [retryCount])
+
+  useEffect(() => {
+    const controller = new AbortController()
+
+    async function fetchFiles() {
+      setFilesLoadState('loading')
+      setFilesLoadError('')
+      try {
+        const validFiles = await getFiles({ signal: controller.signal })
+        setFiles(validFiles)
+        setFilesLoadState('success')
+      } catch (error) {
+        if (error.name === 'AbortError') return
+        console.error('Could not load files from the API.', error)
+        setFilesLoadError('Could not load files. Check the API and MongoDB connection, then try again.')
+        setFilesLoadState('error')
+      }
+    }
+
+    fetchFiles()
+    return () => controller.abort()
+  }, [filesRetryCount])
 
   async function toggleTask(task) {
     setOperationBusy(true)
@@ -542,6 +721,54 @@ function App() {
       setOperationError('Could not delete this task. Please try again.')
     } finally {
       setOperationBusy(false)
+    }
+  }
+
+  async function uploadFile(file) {
+    setFileOperationBusy(true)
+    setFileOperationError('')
+    try {
+      const uploadedFile = await uploadApiFile(file)
+      setFiles((currentFiles) => [uploadedFile, ...currentFiles])
+      return true
+    } catch (error) {
+      console.error('Could not upload file to Cloudinary.', error)
+      setFileOperationError('Could not upload this file. Check the Cloudinary configuration and try again.')
+      return false
+    } finally {
+      setFileOperationBusy(false)
+    }
+  }
+
+  async function renameFile(fileId, name) {
+    setFileOperationBusy(true)
+    setFileOperationError('')
+    try {
+      const updatedFile = await updateApiFile(fileId, name)
+      setFiles((currentFiles) =>
+        currentFiles.map((file) => file.id === fileId ? updatedFile : file),
+      )
+      return true
+    } catch (error) {
+      console.error('Could not rename file in MongoDB.', error)
+      setFileOperationError('Could not rename this file. Please try again.')
+      return false
+    } finally {
+      setFileOperationBusy(false)
+    }
+  }
+
+  async function removeFile(file) {
+    setFileOperationBusy(true)
+    setFileOperationError('')
+    try {
+      await deleteApiFile(file.id)
+      setFiles((currentFiles) => currentFiles.filter((currentFile) => currentFile.id !== file.id))
+    } catch (error) {
+      console.error('Could not delete file from Cloudinary and MongoDB.', error)
+      setFileOperationError('Could not delete this file. Please try again.')
+    } finally {
+      setFileOperationBusy(false)
     }
   }
 
@@ -625,6 +852,19 @@ function App() {
                 />
               </label>
             )}
+            {activePage === 'files' && (
+              <FilesPage
+                files={files}
+                loadState={filesLoadState}
+                loadError={filesLoadError}
+                onRetry={() => setFilesRetryCount((count) => count + 1)}
+                onUpload={uploadFile}
+                onRename={renameFile}
+                onDelete={removeFile}
+                operationBusy={fileOperationBusy}
+                operationError={fileOperationError}
+              />
+            )}
             <span className={`topbar-status ${loadState}`}>
               <span />
               {loadState === 'success' ? 'Connected' : loadState === 'loading' ? 'Syncing' : 'Offline'}
@@ -666,7 +906,7 @@ function App() {
 
           <footer className="workspace-footer">
             <span>Pulse AI · PulseWorks AI workspace</span>
-            <span>Task data from JSONPlaceholder</span>
+            <span>Task and file data from MongoDB</span>
           </footer>
         </div>
       </main>

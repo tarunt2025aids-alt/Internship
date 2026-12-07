@@ -1,12 +1,13 @@
 # Pulse AI — PulseWorks AI Workspace
 
-A React workspace with an Express API and MongoDB-backed task storage. The API
-supports GET, POST, PUT, and DELETE operations for tasks.
+A React workspace with an Express API, MongoDB-backed tasks and files, and
+Cloudinary file storage. Both `/api/tasks` and `/api/files` support CRUD operations.
 
 ## Requirements
 
 - Node.js 20.19+ or 22.12+
 - MongoDB running locally, or a MongoDB Atlas connection URI
+- A Cloudinary account
 
 ## Configure MongoDB
 
@@ -15,6 +16,14 @@ string. For MongoDB Atlas, use the URI from your Atlas cluster and keep it only
 in `.env`; do not commit credentials.
 
 The default example connects to a local MongoDB database named `pulse_ai`.
+
+Add your Cloudinary cloud name, API key, and API secret to `.env` as
+`CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET`.
+Keep these credentials server-side and out of source control. Uploaded files
+are limited to 10 MB; Cloudinary stores the file and MongoDB stores its secure
+URL, name, and metadata. The Files page supports listing, renaming, and deleting
+uploaded files. Upload and delete requests require Cloudinary credentials;
+task CRUD and file listing/renaming continue to work without them.
 
 ## Run locally
 
@@ -34,8 +43,9 @@ npm run build
 npm start
 ```
 
-Express serves the production frontend and API. Set `PORT`, `MONGODB_URI`, and
-optionally `MONGODB_DB` in the server environment.
+Express serves the production frontend and API. Set `PORT`, `MONGODB_URI`,
+`CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET`;
+optionally set `MONGODB_DB`.
 
 ## Checks
 
