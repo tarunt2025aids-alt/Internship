@@ -2,6 +2,7 @@ const TASKS_API = '/api/tasks'
 const FILES_API = '/api/files'
 const AUTH_API = '/api/auth'
 const USERS_API = '/api/users'
+const WORKSPACE_API = '/api/workspace'
 
 function isApiTask(value) {
   return (
@@ -149,6 +150,55 @@ export async function summarizeTask(text) {
     throw new Error('Summarizer API returned an invalid response.')
   }
   return result.summary
+}
+
+export function isWorkspaceActivity(value) {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    typeof value.id === 'string' &&
+    /^[a-f\d]{24}$/i.test(value.id) &&
+    typeof value.type === 'string' &&
+    typeof value.actorId === 'string' &&
+    /^[a-f\d]{24}$/i.test(value.actorId) &&
+    typeof value.actorName === 'string' &&
+    typeof value.summary === 'string' &&
+    typeof value.createdAt === 'string' &&
+    !Number.isNaN(Date.parse(value.createdAt))
+  )
+}
+
+export function isWorkspaceChatMessage(value) {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    typeof value.id === 'string' &&
+    /^[a-f\d]{24}$/i.test(value.id) &&
+    typeof value.senderId === 'string' &&
+    /^[a-f\d]{24}$/i.test(value.senderId) &&
+    typeof value.senderName === 'string' &&
+    typeof value.text === 'string' &&
+    value.text.length > 0 &&
+    value.text.length <= 2000 &&
+    typeof value.createdAt === 'string' &&
+    !Number.isNaN(Date.parse(value.createdAt))
+  )
+}
+
+export async function getWorkspaceActivity({ signal } = {}) {
+  const records = await requestApi(`${WORKSPACE_API}/activity?limit=50`, { signal })
+  if (!Array.isArray(records) || !records.every(isWorkspaceActivity)) {
+    throw new Error('Workspace activity API returned an invalid response.')
+  }
+  return records
+}
+
+export async function getWorkspaceChatMessages({ signal } = {}) {
+  const records = await requestApi(`${WORKSPACE_API}/chat/messages?limit=50`, { signal })
+  if (!Array.isArray(records) || !records.every(isWorkspaceChatMessage)) {
+    throw new Error('Workspace chat API returned an invalid response.')
+  }
+  return records
 }
 
 export async function getTasks({ signal } = {}) {

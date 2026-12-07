@@ -42,6 +42,18 @@ setup, admins can manage roles in the app. Do not expose these values to the
 frontend or commit them. In production, set `APP_ORIGIN` to the exact frontend
 origin and run with `NODE_ENV=production` so the auth cookie is Secure.
 
+## Live activity and workspace chat
+
+The Activity & chat page provides a shared live feed for task, file, and member
+changes alongside a workspace-wide chat. Socket.IO connections are authenticated
+with the existing HttpOnly JWT cookie and revalidated against the stored session
+version. Chat messages and activity events persist in MongoDB; the page initially
+loads the 50 newest records and receives new updates live. Messages are limited
+to 2,000 characters and 30 per connected socket per minute. The Activity
+navigation badge counts new updates while that page is closed and clears when
+opened. In multi-instance deployments, configure Socket.IO's shared adapter and
+sticky sessions so live events reach every connected client.
+
 ## AI task summarizer
 
 Set `OPENAI_API_KEY` on the server to enable the task brief summarizer.
@@ -61,7 +73,7 @@ npm run dev
 ```
 
 The development command starts the Express API on port 3001 and Vite on its
-development port. Vite proxies `/api` requests to Express. Configure
+development port. Vite proxies `/api` and `/socket.io` to Express. Configure
 `MONGODB_URI` and `AUTH_JWT_SECRET` before starting; MongoDB must be available.
 Add `OPENAI_API_KEY` to enable summaries.
 

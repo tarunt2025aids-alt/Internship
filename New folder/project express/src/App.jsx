@@ -1,9 +1,12 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { io } from 'socket.io-client'
 import {
   createTask as createApiTask,
   deleteFile as deleteApiFile,
   deleteTask as deleteApiTask,
   getCurrentUser,
+  getWorkspaceActivity,
+  getWorkspaceChatMessages,
   getFiles,
   getTasks,
   getUsers,
@@ -11,6 +14,8 @@ import {
   logout as logoutApi,
   register as registerApi,
   summarizeTask as summarizeApiTask,
+  isWorkspaceActivity,
+  isWorkspaceChatMessage,
   updateUserRole as updateApiUserRole,
   updateFile as updateApiFile,
   updateTask as updateApiTask,
@@ -18,7 +23,24 @@ import {
 } from './api.js'
 import './App.css'
 
-const ROUTES = ['tasks', 'files', 'analytics', 'settings']
+const ROUTES = ['tasks', 'activity', 'files', 'analytics', 'settings']
+const ROUTE_LABELS = {
+  tasks: 'Tasks',
+  activity: 'Activity & chat',
+  files: 'Files',
+  analytics: 'Analytics',
+  settings: 'Settings',
+}
+
+function mergeLatestRecords(current, incoming) {
+  const records = new Map()
+  for (const record of [...incoming, ...current]) {
+    records.set(record.id, record)
+  }
+  return [...records.values()]
+    .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt))
+    .slice(0, 50)
+}
 
 function getRouteFromHash() {
   const route = window.location.hash.replace(/^#\/?/, '').split('/')[0]
@@ -48,6 +70,14 @@ function Icon({ name }) {
     return (
       <svg viewBox="0 0 24 24" aria-hidden="true">
         <path d="M4 20V10M10 20V4M16 20v-7M22 20H2" />
+      </svg>
+    )
+  }
+
+  if (name === 'activity') {
+    return (
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M3 12h4l2.2-6 4.1 12 2.2-6H21" />
       </svg>
     )
   }
@@ -852,6 +882,183 @@ function SettingsPage({
   )
 }
 
+function ActivityPage({
+  activities,
+  activityLoadState,
+  activityLoadError,
+  onRetryActivity,
+  messages,
+  chatLoadState,
+  chatLoadError,
+  onRetryChat,
+  socketState,
+  onlineCount,
+  currentUser,
+  onSendMessage,
+}) {
+  const [draft, setDraft] = useState('')
+  const [sending, setSending] = useState(false)
+  const [sendError, setSendError] = useState('')
+  const latestMessageRef = useRef(null)
+  const socketConnected = socketState === 'connected'
+
+  useEffect(() => {
+    latestMessageRef.current?.scrollIntoView({ block: 'end' })
+  }, [messages])
+
+  async function submitMessage(event) {
+    event.preventDefault()
+    const text = draft.trim()
+    if (!text || sending) return
+
+    setSending(true)
+    setSendError('')
+    try {
+      await onSendMessage(text)
+      setDraft('')
+    } catch (error) {
+      setSendError(error.message)
+    } finally {
+      setSending(false)
+    }
+  }
+
+  return (
+    <>
+      <section className="page-intro">
+        <div>
+          <p className="overline">LIVE WORKSPACE</p>
+          <h1>Activity &amp; chat</h1>
+          <p className="page-subtitle">
+            Follow workspace changes and talk with your team in real time.
+          </p>
+        </div>
+        <span className={`live-connection-pill ${socketConnected ? 'connected' : ''}`}>
+          <span />
+          {socketConnected ? 'Live' : 'Reconnecting'}
+        </span>
+      </section>
+
+      <div className="workspace-live-grid">
+        <section className="panel activity-feed-panel" aria-labelledby="activity-feed-title">
+          <div className="panel-heading">
+            <div>
+              <h2 id="activity-feed-title">Workspace activity</h2>
+              <p>Recent task, file, and member updates.</p>
+            </div>
+            <span className="activity-count">{activities.length} recent</span>
+          </div>
+          {activityLoadError && (
+            <div className="live-panel-error" role="alert">
+              <p>{activityLoadError}</p>
+              <button className="text-button" onClick={onRetryActivity} type="button">
+                Try again
+              </button>
+            </div>
+          )}
+          {activityLoadState === 'loading' && (
+            <p className="live-panel-message" role="status">Loading workspace activity…</p>
+          )}
+          {activityLoadState === 'success' && activities.length === 0 && (
+            <p className="live-panel-message">Workspace changes will appear here.</p>
+          )}
+          {activities.length > 0 && (
+            <ol className="activity-feed-list">
+              {activities.map((item) => (
+                <li className="activity-feed-item" key={item.id}>
+                  <span className={`activity-event-icon ${item.type.split('.')[0]}`} aria-hidden="true">
+                    {item.type.startsWith('task.')
+                      ? 'T'
+                      : item.type.startsWith('file.')
+                        ? 'F'
+                        : 'U'}
+                  </span>
+                  <div className="activity-event-copy">
+                    <p><strong>{item.actorName}</strong> {item.summary}</p>
+                    <time dateTime={item.createdAt}>
+                      {new Date(item.createdAt).toLocaleString()}
+                    </time>
+                  </div>
+                </li>
+              ))}
+            </ol>
+          )}
+        </section>
+
+        <section className="panel workspace-chat-panel" aria-labelledby="workspace-chat-title">
+          <div className="panel-heading">
+            <div>
+              <h2 id="workspace-chat-title">Workspace chat</h2>
+              <p>{onlineCount} {onlineCount === 1 ? 'member' : 'members'} online</p>
+            </div>
+            <span className={`chat-connection-status ${socketConnected ? 'connected' : ''}`}>
+              <span />
+              {socketConnected ? 'Connected' : socketState === 'connecting' ? 'Connecting' : 'Offline'}
+            </span>
+          </div>
+          {chatLoadError && (
+            <div className="live-panel-error" role="alert">
+              <p>{chatLoadError}</p>
+              <button className="text-button" onClick={onRetryChat} type="button">
+                Try again
+              </button>
+            </div>
+          )}
+          <div className="chat-message-list" role="log" aria-live="polite" aria-label="Workspace chat messages">
+            {chatLoadState === 'loading' && (
+              <p className="live-panel-message" role="status">Loading messages…</p>
+            )}
+            {chatLoadState === 'success' && messages.length === 0 && (
+              <p className="live-panel-message">Start the conversation with your workspace.</p>
+            )}
+            {[...messages].reverse().map((message) => (
+              <article
+                className={`chat-message ${message.senderId === currentUser.id ? 'own-message' : ''}`}
+                key={message.id}
+              >
+                <div className="chat-message-meta">
+                  <strong>{message.senderName}</strong>
+                  <time dateTime={message.createdAt}>
+                    {new Date(message.createdAt).toLocaleTimeString([], {
+                      hour: 'numeric',
+                      minute: '2-digit',
+                    })}
+                  </time>
+                </div>
+                <p>{message.text}</p>
+              </article>
+            ))}
+            <span ref={latestMessageRef} />
+          </div>
+          <form className="workspace-chat-form" onSubmit={submitMessage}>
+            <label htmlFor="workspace-chat-draft">Message your workspace</label>
+            <textarea
+              id="workspace-chat-draft"
+              maxLength={2000}
+              onChange={(event) => setDraft(event.target.value)}
+              placeholder="Write a message…"
+              required
+              rows={3}
+              value={draft}
+            />
+            {sendError && <p className="chat-send-error" role="alert">{sendError}</p>}
+            <div className="chat-form-footer">
+              <span>{draft.length}/2000</span>
+              <button
+                className="primary-button"
+                disabled={!socketConnected || sending || !draft.trim()}
+                type="submit"
+              >
+                {sending ? 'Sending…' : 'Send message'}
+              </button>
+            </div>
+          </form>
+        </section>
+      </div>
+    </>
+  )
+}
+
 function App() {
   const [activePage, setActivePage] = useState(getRouteFromHash)
   const [authState, setAuthState] = useState('loading')
@@ -881,6 +1088,19 @@ function App() {
   const [compactView, setCompactView] = useState(false)
   const [summaryBusy, setSummaryBusy] = useState(false)
   const [summaryError, setSummaryError] = useState('')
+  const [activities, setActivities] = useState([])
+  const [activityLoadState, setActivityLoadState] = useState('loading')
+  const [activityLoadError, setActivityLoadError] = useState('')
+  const [chatMessages, setChatMessages] = useState([])
+  const [chatLoadState, setChatLoadState] = useState('loading')
+  const [chatLoadError, setChatLoadError] = useState('')
+  const [workspaceSocketState, setWorkspaceSocketState] = useState('connecting')
+  const [onlineCount, setOnlineCount] = useState(0)
+  const [unreadNotifications, setUnreadNotifications] = useState(0)
+  const [activityRetryCount, setActivityRetryCount] = useState(0)
+  const [chatRetryCount, setChatRetryCount] = useState(0)
+  const workspaceSocketRef = useRef(null)
+  const activePageRef = useRef(activePage)
   const isAdmin = currentUser?.role === 'admin'
 
   useEffect(() => {
@@ -905,12 +1125,110 @@ function App() {
 
   useEffect(() => {
     function syncRoute() {
-      setActivePage(getRouteFromHash())
+      const route = getRouteFromHash()
+      activePageRef.current = route
+      setActivePage(route)
+      if (route === 'activity') {
+        setUnreadNotifications(0)
+      }
     }
 
     window.addEventListener('hashchange', syncRoute)
     return () => window.removeEventListener('hashchange', syncRoute)
   }, [])
+
+  useEffect(() => {
+    if (authState !== 'authenticated') return undefined
+    const controller = new AbortController()
+
+    async function fetchActivity() {
+      setActivityLoadState('loading')
+      setActivityLoadError('')
+      try {
+        const records = await getWorkspaceActivity({ signal: controller.signal })
+        setActivities((current) => mergeLatestRecords(current, records))
+        setActivityLoadState('success')
+      } catch (error) {
+        if (error.name === 'AbortError') return
+        console.error('Could not load workspace activity.', error)
+        setActivityLoadError('Could not load workspace activity. Check the API connection and try again.')
+        setActivityLoadState('error')
+      }
+    }
+
+    fetchActivity()
+    return () => controller.abort()
+  }, [activityRetryCount, authState])
+
+  useEffect(() => {
+    if (authState !== 'authenticated') return undefined
+    const controller = new AbortController()
+
+    async function fetchChatMessages() {
+      setChatLoadState('loading')
+      setChatLoadError('')
+      try {
+        const records = await getWorkspaceChatMessages({ signal: controller.signal })
+        setChatMessages((current) => mergeLatestRecords(current, records))
+        setChatLoadState('success')
+      } catch (error) {
+        if (error.name === 'AbortError') return
+        console.error('Could not load workspace chat history.', error)
+        setChatLoadError('Could not load chat history. Check the API connection and try again.')
+        setChatLoadState('error')
+      }
+    }
+
+    fetchChatMessages()
+    return () => controller.abort()
+  }, [authState, chatRetryCount])
+
+  useEffect(() => {
+    if (authState !== 'authenticated' || !currentUser) {
+      return undefined
+    }
+
+    const socket = io({ withCredentials: true })
+    workspaceSocketRef.current = socket
+
+    socket.on('connect', () => setWorkspaceSocketState('connected'))
+    socket.io.on('reconnect_attempt', () => setWorkspaceSocketState('connecting'))
+    socket.on('disconnect', () => {
+      setWorkspaceSocketState('disconnected')
+      setOnlineCount(0)
+    })
+    socket.on('connect_error', (error) => {
+      console.error('Could not connect to workspace realtime services.', error)
+      setWorkspaceSocketState('disconnected')
+    })
+    socket.on('workspace:presence', (presence) => {
+      if (Number.isInteger(presence?.online) && presence.online >= 0) {
+        setOnlineCount(presence.online)
+      }
+    })
+    socket.on('workspace:activity', (item) => {
+      if (!isWorkspaceActivity(item)) return
+      setActivities((current) => mergeLatestRecords(current, [item]))
+      if (item.actorId !== currentUser.id && activePageRef.current !== 'activity') {
+        setUnreadNotifications((count) => count + 1)
+      }
+    })
+    socket.on('chat:message', (message) => {
+      if (!isWorkspaceChatMessage(message)) return
+      setChatMessages((current) => mergeLatestRecords(current, [message]))
+      if (message.senderId !== currentUser.id && activePageRef.current !== 'activity') {
+        setUnreadNotifications((count) => count + 1)
+      }
+    })
+
+    socket.connect()
+    return () => {
+      socket.disconnect()
+      if (workspaceSocketRef.current === socket) {
+        workspaceSocketRef.current = null
+      }
+    }
+  }, [authState, currentUser])
 
   useEffect(() => {
     if (authState !== 'authenticated') return undefined
@@ -996,6 +1314,10 @@ function App() {
       setTasks([])
       setFiles([])
       setUsers([])
+      setActivities([])
+      setChatMessages([])
+      setUnreadNotifications(0)
+      setWorkspaceSocketState('connecting')
       setAuthState('authenticated')
       return true
     } catch (error) {
@@ -1024,6 +1346,9 @@ function App() {
       setTasks([])
       setFiles([])
       setUsers([])
+      setActivities([])
+      setChatMessages([])
+      setUnreadNotifications(0)
       setAuthState('unauthenticated')
     } catch (error) {
       console.error('Could not sign out.', error)
@@ -1061,6 +1386,31 @@ function App() {
     } finally {
       setSummaryBusy(false)
     }
+  }
+
+  function sendWorkspaceMessage(text) {
+    const socket = workspaceSocketRef.current
+    if (!socket?.connected) {
+      return Promise.reject(new Error('Chat is offline. Wait for the connection to return and try again.'))
+    }
+
+    return new Promise((resolve, reject) => {
+      socket.timeout(10_000).emit('chat:send', { text }, (timeoutError, response) => {
+        if (timeoutError) {
+          reject(new Error('Chat confirmation timed out. Check the conversation before retrying.'))
+          return
+        }
+        if (typeof response?.error === 'string') {
+          reject(new Error(response.error))
+          return
+        }
+        if (!isWorkspaceChatMessage(response?.message)) {
+          reject(new Error('Chat service returned an invalid response.'))
+          return
+        }
+        resolve()
+      })
+    })
   }
 
   async function toggleTask(task) {
@@ -1177,7 +1527,7 @@ function App() {
     )
   }
 
-  const currentPageTitle = activePage[0].toUpperCase() + activePage.slice(1)
+  const currentPageTitle = ROUTE_LABELS[activePage]
 
   return (
     <div className="app-shell">
@@ -1210,9 +1560,14 @@ function App() {
               aria-current={activePage === route ? 'page' : undefined}
             >
               <Icon name={route} />
-              <span>{route[0].toUpperCase() + route.slice(1)}</span>
+              <span>{ROUTE_LABELS[route]}</span>
               {route === 'tasks' && tasks.length > 0 && (
                 <span className="nav-count">{tasks.length}</span>
+              )}
+              {route === 'activity' && unreadNotifications > 0 && (
+                <span className="nav-count notification-count">
+                  {unreadNotifications > 99 ? '99+' : unreadNotifications}
+                </span>
               )}
             </a>
           ))}
@@ -1297,6 +1652,22 @@ function App() {
               summaryError={summaryError}
             />
           )}
+          {activePage === 'activity' && (
+            <ActivityPage
+              activities={activities}
+              activityLoadState={activityLoadState}
+              activityLoadError={activityLoadError}
+              onRetryActivity={() => setActivityRetryCount((count) => count + 1)}
+              messages={chatMessages}
+              chatLoadState={chatLoadState}
+              chatLoadError={chatLoadError}
+              onRetryChat={() => setChatRetryCount((count) => count + 1)}
+              socketState={workspaceSocketState}
+              onlineCount={onlineCount}
+              currentUser={currentUser}
+              onSendMessage={sendWorkspaceMessage}
+            />
+          )}
           {activePage === 'files' && (
             <FilesPage
               files={files}
@@ -1333,7 +1704,7 @@ function App() {
 
           <footer className="workspace-footer">
             <span>Pulse AI · PulseWorks AI workspace</span>
-            <span>Task and file data from MongoDB</span>
+            <span>Workspace data and conversations from MongoDB</span>
           </footer>
         </div>
       </main>

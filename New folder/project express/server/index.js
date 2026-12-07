@@ -8,9 +8,12 @@ import cookieParser from 'cookie-parser'
 import jwt from 'jsonwebtoken'
 import { timingSafeEqual } from 'node:crypto'
 import path from 'node:path'
+import { createServer } from 'node:http'
 import { rateLimit } from 'express-rate-limit'
+import { Server } from 'socket.io'
 
 const app = express()
+const httpServer = createServer(app)
 const port = Number(process.env.PORT) || 3001
 const mongoUri = process.env.MONGODB_URI
 const databaseName = process.env.MONGODB_DB || 'pulse_ai'
@@ -36,9 +39,42 @@ if (process.env.NODE_ENV !== 'production') {
     `http://127.0.0.1:${port}`,
   )
 }
+
+function parseChatText(value) {
+  const text = typeof value === 'string' ? value.trim() : ''
+  if (!text || text.length > 2000) {
+    throw httpError(400, 'Chat messages must be between 1 and 2000 characters.')
+  }
+  return text
+}
+
+function parseHistoryLimit(value) {
+  const limit = Number(value)
+  return Number.isInteger(limit) && limit > 0 ? Math.min(limit, 100) : 50
+}
 const trustedOrigins = new Set(
   trustedOriginValues.filter(Boolean).map((origin) => new URL(origin).origin),
 )
+const workspaceRoom = 'workspace:shared'
+const userRoom = (userId) => `user:${userId}`
+const io = new Server(httpServer, {
+  allowRequest: (request, callback) => {
+    const origin = request.headers.origin
+    const referer = request.headers.referer
+    let requestOrigin = origin
+    if (!requestOrigin && typeof referer === 'string') {
+      try {
+        requestOrigin = new URL(referer).origin
+      } catch {
+        callback(null, false)
+        return
+      }
+    }
+    callback(null, typeof requestOrigin === 'string' && trustedOrigins.has(requestOrigin))
+  },
+  maxHttpBufferSize: 10_000,
+})
+io.engine.use(cookieParser())
 const cloudinaryConfig = {
   cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
   api_key: process.env.CLOUDINARY_API_KEY,
@@ -269,6 +305,27 @@ function parseTaskFields(body) {
   return { title, completed: body.completed }
 }
 
+function serializeActivity(activity) {
+  return {
+    id: activity._id.toString(),
+    type: activity.type,
+    actorId: activity.actorId.toString(),
+    actorName: activity.actorName,
+    summary: activity.summary,
+    createdAt: activity.createdAt.toISOString(),
+  }
+}
+
+function serializeChatMessage(message) {
+  return {
+    id: message._id.toString(),
+    senderId: message.senderId.toString(),
+    senderName: message.senderName,
+    text: message.text,
+    createdAt: message.createdAt.toISOString(),
+  }
+}
+
 function parseTaskId(value) {
   if (!/^[a-f\d]{24}$/i.test(value)) {
     throw httpError(400, 'Task ID is invalid.')
@@ -367,14 +424,148 @@ async function startServer() {
   const tasks = database.collection('tasks')
   const files = database.collection('files')
   const users = database.collection('users')
+  const activity = database.collection('workspace_activity')
+  const chatMessages = database.collection('workspace_chat_messages')
   const authBootstrap = database.collection('auth_bootstrap')
   await users.createIndex({ email: 1 }, { unique: true })
+  await activity.createIndex({ createdAt: -1, _id: -1 })
+  await chatMessages.createIndex({ createdAt: -1, _id: -1 })
   await authBootstrap.updateOne(
     { _id: 'initial-admin' },
     { $setOnInsert: { used: false } },
     { upsert: true },
   )
   const dummyPasswordHash = await bcrypt.hash('not-a-real-user-password', 12)
+
+  io.use(async (socket, next) => {
+    const token = socket.request.cookies?.[authCookieName]
+    if (!token) {
+      next(new Error('Please sign in to join workspace chat.'))
+      return
+    }
+
+    let claims
+    try {
+      claims = jwt.verify(token, authJwtSecret, {
+        algorithms: ['HS256'],
+        audience: 'pulse-ai',
+        issuer: 'pulse-ai',
+      })
+    } catch {
+      next(new Error('Your session has expired. Please sign in again.'))
+      return
+    }
+
+    if (
+      typeof claims.sub !== 'string' ||
+      !/^[a-f\d]{24}$/i.test(claims.sub) ||
+      !Number.isInteger(claims.sessionVersion) ||
+      !Number.isInteger(claims.exp)
+    ) {
+      next(new Error('Your session is invalid. Please sign in again.'))
+      return
+    }
+
+    let user
+    try {
+      user = await users.findOne({ _id: new ObjectId(claims.sub) })
+    } catch (error) {
+      console.error('Could not authenticate a workspace socket.', error)
+      next(new Error('Workspace authentication is unavailable.'))
+      return
+    }
+    if (!user || claims.sessionVersion !== (user.sessionVersion || 0)) {
+      next(new Error('Your session has been revoked. Please sign in again.'))
+      return
+    }
+
+    socket.data.authUser = serializeUser(user)
+    socket.data.expiresAt = claims.exp
+    next()
+  })
+
+  io.on('connection', (socket) => {
+    const user = socket.data.authUser
+    socket.join([workspaceRoom, userRoom(user.id)])
+
+    const expirationTimer = setTimeout(
+      () => socket.disconnect(true),
+      Math.max(0, socket.data.expiresAt * 1000 - Date.now()),
+    )
+    expirationTimer.unref()
+    socket.once('disconnect', () => clearTimeout(expirationTimer))
+
+    const emitPresence = () => {
+      const online = io.sockets.adapter.rooms.get(workspaceRoom)?.size || 0
+      io.to(workspaceRoom).emit('workspace:presence', { online })
+    }
+    emitPresence()
+    socket.on('disconnect', emitPresence)
+
+    socket.on('chat:send', async (payload, acknowledge) => {
+      const reply = typeof acknowledge === 'function' ? acknowledge : () => {}
+      let text
+      try {
+        if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+          throw httpError(400, 'A chat message is required.')
+        }
+        text = parseChatText(payload.text)
+      } catch (error) {
+        reply({ error: error.message })
+        return
+      }
+
+      const now = Date.now()
+      const recentMessages = (socket.data.messageTimestamps || [])
+        .filter((timestamp) => now - timestamp < 60_000)
+      if (recentMessages.length >= 30) {
+        reply({ error: 'You have sent too many messages. Try again in a minute.' })
+        return
+      }
+      recentMessages.push(now)
+      socket.data.messageTimestamps = recentMessages
+
+      const message = {
+        senderId: new ObjectId(user.id),
+        senderName: user.name,
+        text,
+        createdAt: new Date(now),
+      }
+      try {
+        const result = await chatMessages.insertOne(message)
+        const serializedMessage = serializeChatMessage({
+          ...message,
+          _id: result.insertedId,
+        })
+        io.to(workspaceRoom).emit('chat:message', serializedMessage)
+        reply({ message: serializedMessage })
+      } catch (error) {
+        console.error('Could not persist a workspace chat message.', error)
+        reply({ error: 'The message could not be saved. Please try again.' })
+      }
+    })
+  })
+
+  async function publishActivity(actor, type, summary) {
+    const record = {
+      type,
+      actorId: new ObjectId(actor.id),
+      actorName: actor.name,
+      summary,
+      createdAt: new Date(),
+    }
+    let result
+    try {
+      result = await activity.insertOne(record)
+    } catch (error) {
+      console.error('A workspace change succeeded but its activity event could not be saved.', error)
+      throw httpError(503, 'The change was saved, but its activity could not be recorded. Refresh to verify it.')
+    }
+    io.to(workspaceRoom).emit('workspace:activity', serializeActivity({
+      ...record,
+      _id: result.insertedId,
+    }))
+  }
 
   const authenticate = async (request, response, next) => {
     const token = request.cookies[authCookieName]
@@ -492,6 +683,7 @@ async function startServer() {
     }
 
     const createdUser = { ...user, _id: result.insertedId }
+    await publishActivity(serializeUser(createdUser), 'user.joined', 'joined the workspace')
     issueAuthCookie(response, createdUser)
     response.status(201).json({ user: serializeUser(createdUser) })
   })
@@ -540,6 +732,7 @@ async function startServer() {
           { _id: new ObjectId(claims.sub) },
           { $inc: { sessionVersion: 1 } },
         )
+        io.in(userRoom(claims.sub)).disconnectSockets(true)
       }
     }
     clearAuthCookie(response)
@@ -580,6 +773,13 @@ async function startServer() {
       { $set: { role, updatedAt: new Date() } },
     )
     const updatedUser = await users.findOne({ _id: id })
+    if (target.role !== role) {
+      await publishActivity(
+        request.authUser,
+        'user.role_changed',
+        `changed ${target.name}'s role to ${role}`,
+      )
+    }
     response.json(serializeUser(updatedUser))
   })
 
@@ -587,6 +787,24 @@ async function startServer() {
     const text = parseSummaryText(request.body)
     const summary = await requestTaskSummary(text)
     response.json({ summary })
+  })
+
+  app.get('/api/workspace/activity', authenticate, async (request, response) => {
+    const records = await activity
+      .find({})
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(parseHistoryLimit(request.query.limit))
+      .toArray()
+    response.json(records.map(serializeActivity))
+  })
+
+  app.get('/api/workspace/chat/messages', authenticate, async (request, response) => {
+    const records = await chatMessages
+      .find({})
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(parseHistoryLimit(request.query.limit))
+      .toArray()
+    response.json(records.map(serializeChatMessage))
   })
 
   app.use('/api/tasks', authenticate)
@@ -602,12 +820,17 @@ async function startServer() {
     const now = new Date()
     const record = { ...fields, createdAt: now, updatedAt: now }
     const result = await tasks.insertOne(record)
+    await publishActivity(request.authUser, 'task.created', `created task "${fields.title}"`)
     response.status(201).json(serializeTask({ ...record, _id: result.insertedId }))
   })
 
   app.put('/api/tasks/:id', async (request, response) => {
     const id = parseTaskId(request.params.id)
     const fields = parseTaskFields(request.body)
+    const previousTask = await tasks.findOne({ _id: id })
+    if (!previousTask) {
+      throw httpError(404, 'Task was not found.')
+    }
     const result = await tasks.updateOne(
       { _id: id },
       { $set: { ...fields, updatedAt: new Date() } },
@@ -617,16 +840,30 @@ async function startServer() {
     }
 
     const updatedTask = await tasks.findOne({ _id: id })
+    const activityType = previousTask.completed === fields.completed
+      ? 'task.updated'
+      : fields.completed ? 'task.completed' : 'task.reopened'
+    const activitySummary = previousTask.completed !== fields.completed
+      ? `${fields.completed ? 'completed' : 'reopened'} task "${fields.title}"`
+      : previousTask.title !== fields.title
+        ? `renamed task to "${fields.title}"`
+        : `updated task "${fields.title}"`
+    await publishActivity(request.authUser, activityType, activitySummary)
     response.json(serializeTask(updatedTask))
   })
 
   app.delete('/api/tasks/:id', async (request, response) => {
     const id = parseTaskId(request.params.id)
+    const task = await tasks.findOne({ _id: id })
+    if (!task) {
+      throw httpError(404, 'Task was not found.')
+    }
     const result = await tasks.deleteOne({ _id: id })
     if (result.deletedCount === 0) {
       throw httpError(404, 'Task was not found.')
     }
 
+    await publishActivity(request.authUser, 'task.deleted', `deleted task "${task.title}"`)
     response.status(204).end()
   })
 
@@ -664,9 +901,9 @@ async function startServer() {
       updatedAt: now,
     }
 
+    let result
     try {
-      const result = await files.insertOne(record)
-      response.status(201).json(serializeFile({ ...record, _id: result.insertedId }))
+      result = await files.insertOne(record)
     } catch (error) {
       try {
         await deleteFromCloudinary(record.publicId, record.resourceType)
@@ -675,11 +912,17 @@ async function startServer() {
       }
       throw error
     }
+    await publishActivity(request.authUser, 'file.uploaded', `uploaded file "${name}"`)
+    response.status(201).json(serializeFile({ ...record, _id: result.insertedId }))
   })
 
   app.put('/api/files/:id', async (request, response) => {
     const id = parseFileId(request.params.id)
     const name = parseFileName(request.body?.name)
+    const previousFile = await files.findOne({ _id: id })
+    if (!previousFile) {
+      throw httpError(404, 'File was not found.')
+    }
     const result = await files.updateOne(
       { _id: id },
       { $set: { name, updatedAt: new Date() } },
@@ -689,6 +932,9 @@ async function startServer() {
     }
 
     const updatedFile = await files.findOne({ _id: id })
+    if (previousFile.name !== name) {
+      await publishActivity(request.authUser, 'file.renamed', `renamed file to "${name}"`)
+    }
     response.json(serializeFile(updatedFile))
   })
 
@@ -702,6 +948,7 @@ async function startServer() {
 
     await deleteFromCloudinary(file.publicId, file.resourceType)
     await files.deleteOne({ _id: id })
+    await publishActivity(request.authUser, 'file.deleted', `deleted file "${file.name}"`)
     response.status(204).end()
   })
 
@@ -742,13 +989,13 @@ async function startServer() {
     })
   })
 
-  const server = app.listen(port, () => {
+  httpServer.listen(port, () => {
     console.log(`Pulse AI API listening on http://localhost:${port}`)
   })
 
   for (const signal of ['SIGINT', 'SIGTERM']) {
     process.once(signal, () => {
-      server.close(() => {
+      io.close(() => {
         mongoClient.close().catch((error) => {
           console.error('Could not close the MongoDB connection cleanly.', error)
           process.exitCode = 1
