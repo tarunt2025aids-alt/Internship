@@ -1,0 +1,35 @@
+const mongoose=require('mongoose');
+const userSchema=new mongoose.Schema({
+    name:{
+        type:String,
+        required:true
+    },
+    email:{
+        type:String,
+        required:true,
+        unique:true
+    },
+    password:{
+        type:String,
+        required:true
+    },
+    avatar:{
+        public_id:{
+            type:String,
+            default:null
+        },
+        url:{
+            type:String,
+            default:null
+        }
+    },
+    role:{
+        type:String,
+        default:"user"
+    },  
+    createdAt:{
+        type:Date,
+        default:Date.now
+    }
+});
+module.exports=mongoose.model("User",userSchema);
