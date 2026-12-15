@@ -194,6 +194,9 @@ beforeAll(async () => {
     CLOUDINARY_API_KEY: '',
     CLOUDINARY_API_SECRET: '',
     OPENAI_API_KEY: '',
+    OPENAI_EMBEDDING_MODEL: 'text-embedding-3-small',
+    PINECONE_API_KEY: '',
+    PINECONE_INDEX_HOST: '',
   })
   jest.unstable_mockModule('mongodb', () => ({
     ...mongodb,
@@ -342,6 +345,88 @@ describe('file CRUD routes', () => {
       body: form,
     })
     expect(upload.status).toBe(503)
+  })
+})
+
+describe('document Q&A routes', () => {
+  it('requires an authenticated account to list or upload documents', async () => {
+    expect((await request('/api/documents')).status).toBe(401)
+
+    const form = new FormData()
+    form.append('file', new Blob(['A project plan with enough readable text.']), 'plan.txt')
+    const deniedUpload = await request('/api/documents', { method: 'POST', body: form })
+    expect(deniedUpload.status).toBe(401)
+  })
+
+  it('reports missing provider configuration without saving document data', async () => {
+    const { cookie } = await register(`documents${nextMember}@pulse.test`)
+    const form = new FormData()
+    form.append(
+      'file',
+      new Blob(['A project plan with readable requirements, milestones, and delivery dates.']),
+      'plan.txt',
+    )
+    const upload = await request('/api/documents', {
+      method: 'POST',
+      cookie,
+      body: form,
+    })
+    expect(upload.status).toBe(503)
+    expect((await upload.json()).error).toMatch(/OpenAI is not configured/)
+
+    const list = await request('/api/documents', { cookie })
+    expect(list.status).toBe(200)
+    expect(await list.json()).toEqual([])
+  })
+
+  it('validates document identifiers and questions', async () => {
+    const { cookie } = await register(`document-validation${nextMember}@pulse.test`)
+    const invalidId = await request('/api/documents/not-an-object-id/ask', {
+      method: 'POST',
+      cookie,
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ question: 'What is the delivery date?' }),
+    })
+    expect(invalidId.status).toBe(400)
+
+    const invalidQuestion = await request(`/api/documents/${'a'.repeat(24)}/ask`, {
+      method: 'POST',
+      cookie,
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ question: 'q'.repeat(1001) }),
+    })
+    expect(invalidQuestion.status).toBe(400)
+  })
+
+  it('only lists and answers documents owned by the signed-in user', async () => {
+    const owner = await register(`document-owner${nextMember}@pulse.test`)
+    const otherUser = await register(`document-other${nextMember}@pulse.test`)
+    const documentId = new mongodb.ObjectId()
+    collections.get('documents').push({
+      _id: documentId,
+      ownerId: new mongodb.ObjectId(owner.body.user.id),
+      name: 'Private notes.txt',
+      contentType: 'text/plain',
+      bytes: 24,
+      chunkCount: 1,
+      createdAt: new Date(),
+    })
+
+    const ownerList = await request('/api/documents', { cookie: owner.cookie })
+    expect(await ownerList.json()).toEqual([
+      expect.objectContaining({ id: documentId.toString(), name: 'Private notes.txt' }),
+    ])
+
+    const otherList = await request('/api/documents', { cookie: otherUser.cookie })
+    expect(await otherList.json()).toEqual([])
+
+    const otherQuestion = await request(`/api/documents/${documentId.toString()}/ask`, {
+      method: 'POST',
+      cookie: otherUser.cookie,
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ question: 'What is in this document?' }),
+    })
+    expect(otherQuestion.status).toBe(404)
   })
 })
 

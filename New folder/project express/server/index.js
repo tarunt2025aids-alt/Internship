@@ -11,6 +11,16 @@ import path from 'node:path'
 import { createServer } from 'node:http'
 import { rateLimit } from 'express-rate-limit'
 import { Server } from 'socket.io'
+import {
+  answerFromDocument,
+  chunkDocument,
+  deleteVectors,
+  embedTexts,
+  ensureDocumentServiceConfiguration,
+  extractDocument,
+  queryVectors,
+  upsertVectors,
+} from './documentService.js'
 
 const app = express()
 const httpServer = createServer(app)
@@ -82,6 +92,10 @@ const cloudinaryConfig = {
 }
 const cloudinaryConfigured = Object.values(cloudinaryConfig).every(Boolean)
 const uploadFile = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024, files: 1 },
+})
+const uploadDocumentFile = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024, files: 1 },
 })
@@ -232,6 +246,32 @@ const summarizeRateLimit = rateLimit({
   },
 })
 
+const documentUploadRateLimit = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: 10,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  keyGenerator: (request) => request.authUser.id,
+  handler: (_request, response) => {
+    response.status(429).json({
+      error: 'You have reached the document upload limit. Try again in an hour.',
+    })
+  },
+})
+
+const documentQuestionRateLimit = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 20,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  keyGenerator: (request) => request.authUser.id,
+  handler: (_request, response) => {
+    response.status(429).json({
+      error: 'You have reached the document question limit. Try again in 15 minutes.',
+    })
+  },
+})
+
 async function requestTaskSummary(text) {
   if (!openAiApiKey) {
     throw httpError(503, 'OpenAI is not configured on the server.')
@@ -356,6 +396,35 @@ function parseFileId(value) {
   return new ObjectId(value)
 }
 
+function parseDocumentId(value) {
+  if (!/^[a-f\d]{24}$/i.test(value)) {
+    throw httpError(400, 'Document ID is invalid.')
+  }
+  return new ObjectId(value)
+}
+
+function parseDocumentQuestion(body) {
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+    throw httpError(400, 'A document question is required.')
+  }
+  const question = typeof body.question === 'string' ? body.question.trim() : ''
+  if (!question || question.length > 1000) {
+    throw httpError(400, 'Questions must be between 1 and 1000 characters.')
+  }
+  return question
+}
+
+function serializeDocument(document) {
+  return {
+    id: document._id.toString(),
+    name: document.name,
+    contentType: document.contentType,
+    bytes: document.bytes,
+    chunkCount: document.chunkCount,
+    createdAt: document.createdAt.toISOString(),
+  }
+}
+
 function serializeFile(file) {
   return {
     id: file._id.toString(),
@@ -423,11 +492,13 @@ async function startServer() {
   const database = mongoClient.db(databaseName)
   const tasks = database.collection('tasks')
   const files = database.collection('files')
+  const documents = database.collection('documents')
   const users = database.collection('users')
   const activity = database.collection('workspace_activity')
   const chatMessages = database.collection('workspace_chat_messages')
   const authBootstrap = database.collection('auth_bootstrap')
   await users.createIndex({ email: 1 }, { unique: true })
+  await documents.createIndex({ ownerId: 1, createdAt: -1 })
   await activity.createIndex({ createdAt: -1, _id: -1 })
   await chatMessages.createIndex({ createdAt: -1, _id: -1 })
   await authBootstrap.updateOne(
@@ -789,6 +860,142 @@ async function startServer() {
     response.json({ summary })
   })
 
+  app.get('/api/documents', authenticate, async (request, response) => {
+    const records = await documents
+      .find({ ownerId: new ObjectId(request.authUser.id) })
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(100)
+      .toArray()
+    response.json(records.map(serializeDocument))
+  })
+
+  app.post(
+    '/api/documents',
+    authenticate,
+    documentUploadRateLimit,
+    uploadDocumentFile.single('file'),
+    async (request, response) => {
+      if (!request.file) {
+        throw httpError(400, 'A document file is required.')
+      }
+      const { name, contentType, text } = await extractDocument(request.file)
+      ensureDocumentServiceConfiguration()
+
+      const chunks = chunkDocument(text)
+      if (!chunks.length) {
+        throw httpError(400, 'The document does not contain readable text.')
+      }
+      const documentId = new ObjectId()
+      const ownerId = new ObjectId(request.authUser.id)
+      const namespace = ownerId.toString()
+      const embeddings = await embedTexts(chunks)
+      const vectors = chunks.map((chunk, index) => ({
+        id: `${documentId.toString()}:${index}`,
+        values: embeddings[index],
+        metadata: {
+          documentId: documentId.toString(),
+          chunkIndex: index,
+          text: chunk,
+        },
+      }))
+      try {
+        await upsertVectors(vectors, namespace)
+      } catch (error) {
+        try {
+          await deleteVectors(vectors.map((vector) => vector.id), namespace)
+        } catch (cleanupError) {
+          console.error('Could not remove partially indexed document vectors.', cleanupError)
+        }
+        throw error
+      }
+
+      const record = {
+        _id: documentId,
+        ownerId,
+        name,
+        contentType,
+        bytes: request.file.size,
+        chunkCount: chunks.length,
+        createdAt: new Date(),
+      }
+      try {
+        await documents.insertOne(record)
+      } catch (error) {
+        try {
+          await deleteVectors(vectors.map((vector) => vector.id), namespace)
+        } catch (cleanupError) {
+          console.error('Could not remove document vectors after a failed database write.', cleanupError)
+        }
+        throw error
+      }
+
+      response.status(201).json(serializeDocument(record))
+    },
+  )
+
+  app.post(
+    '/api/documents/:id/ask',
+    authenticate,
+    documentQuestionRateLimit,
+    async (request, response) => {
+      const id = parseDocumentId(request.params.id)
+      const question = parseDocumentQuestion(request.body)
+      const ownerId = new ObjectId(request.authUser.id)
+      const document = await documents.findOne({ _id: id, ownerId })
+      if (!document) {
+        throw httpError(404, 'Document was not found.')
+      }
+      ensureDocumentServiceConfiguration()
+
+      const [questionEmbedding] = await embedTexts([question])
+      const matches = await queryVectors(
+        questionEmbedding,
+        ownerId.toString(),
+        id.toString(),
+      )
+      const excerpts = matches
+        .filter((match) => typeof match.metadata?.text === 'string')
+        .slice(0, 5)
+        .map((match) => match.metadata.text)
+      if (!excerpts.length) {
+        response.json({
+          answer: 'I could not find relevant information in this document.',
+          sources: [],
+        })
+        return
+      }
+
+      const answer = await answerFromDocument(question, excerpts)
+      response.json({
+        answer,
+        sources: excerpts.map((excerpt, index) => ({
+          label: `Source ${index + 1}`,
+          excerpt: excerpt.slice(0, 280),
+        })),
+      })
+    },
+  )
+
+  app.delete('/api/documents/:id', authenticate, async (request, response) => {
+    const id = parseDocumentId(request.params.id)
+    const ownerId = new ObjectId(request.authUser.id)
+    const document = await documents.findOne({ _id: id, ownerId })
+    if (!document) {
+      throw httpError(404, 'Document was not found.')
+    }
+
+    const vectorIds = Array.from(
+      { length: document.chunkCount },
+      (_, index) => `${id.toString()}:${index}`,
+    )
+    await deleteVectors(vectorIds, ownerId.toString())
+    const result = await documents.deleteOne({ _id: id, ownerId })
+    if (result.deletedCount === 0) {
+      throw httpError(404, 'Document was not found.')
+    }
+    response.status(204).end()
+  })
+
   app.get('/api/workspace/activity', authenticate, async (request, response) => {
     const records = await activity
       .find({})
@@ -979,7 +1186,9 @@ async function startServer() {
       console.error('API request failed.', error)
     }
     response.status(status).json({
-      error: status >= 500
+      error: error.expose === true
+        ? error.message
+        : status >= 500
         ? 'Internal server error.'
         : error instanceof multer.MulterError
           ? error.code === 'LIMIT_FILE_SIZE'
@@ -1012,3 +1221,5 @@ startServer().catch(async (error) => {
   }
   process.exitCode = 1
 })
+
+export { io }

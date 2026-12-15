@@ -292,3 +292,65 @@ export async function updateFile(fileId, name) {
 export async function deleteFile(fileId) {
   await requestFilesApi(`/${encodeURIComponent(fileId)}`, { method: 'DELETE' })
 }
+
+function isApiDocument(value) {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    typeof value.id === 'string' &&
+    /^[a-f\d]{24}$/i.test(value.id) &&
+    typeof value.name === 'string' &&
+    value.name.trim().length > 0 &&
+    typeof value.contentType === 'string' &&
+    Number.isFinite(value.bytes) &&
+    value.bytes > 0 &&
+    Number.isInteger(value.chunkCount) &&
+    value.chunkCount > 0 &&
+    typeof value.createdAt === 'string' &&
+    !Number.isNaN(Date.parse(value.createdAt))
+  )
+}
+
+export async function getDocuments({ signal } = {}) {
+  const documents = await requestApi('/api/documents', { signal })
+  if (!Array.isArray(documents) || !documents.every(isApiDocument)) {
+    throw new Error('Documents API returned an invalid response.')
+  }
+  return documents
+}
+
+export async function uploadDocument(file) {
+  const formData = new FormData()
+  formData.append('file', file)
+  const document = await requestApi('/api/documents', { method: 'POST', body: formData })
+  if (!isApiDocument(document)) {
+    throw new Error('Documents API returned an invalid document after uploading it.')
+  }
+  return document
+}
+
+export async function askDocument(documentId, question) {
+  const result = await requestApi(`/api/documents/${encodeURIComponent(documentId)}/ask`, {
+    method: 'POST',
+    body: { question },
+  })
+  if (
+    result === null ||
+    typeof result !== 'object' ||
+    typeof result.answer !== 'string' ||
+    !Array.isArray(result.sources) ||
+    !result.sources.every((source) =>
+      source !== null &&
+      typeof source === 'object' &&
+      typeof source.label === 'string' &&
+      typeof source.excerpt === 'string',
+    )
+  ) {
+    throw new Error('Documents API returned an invalid answer.')
+  }
+  return result
+}
+
+export async function deleteDocument(documentId) {
+  await requestApi(`/api/documents/${encodeURIComponent(documentId)}`, { method: 'DELETE' })
+}

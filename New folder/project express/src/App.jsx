@@ -1,35 +1,68 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { io } from 'socket.io-client'
 import {
-  createTask as createApiTask,
-  deleteFile as deleteApiFile,
-  deleteTask as deleteApiTask,
+  askDocument,
+  deleteDocument,
   getCurrentUser,
-  getWorkspaceActivity,
-  getWorkspaceChatMessages,
-  getFiles,
-  getTasks,
-  getUsers,
-  login as loginApi,
-  logout as logoutApi,
-  register as registerApi,
-  summarizeTask as summarizeApiTask,
-  isWorkspaceActivity,
-  isWorkspaceChatMessage,
-  updateUserRole as updateApiUserRole,
-  updateFile as updateApiFile,
-  updateTask as updateApiTask,
-  uploadFile as uploadApiFile,
+  getDocuments,
+  login as loginDocumentUser,
+  logout as logoutDocumentUser,
+  register as registerDocumentUser,
+  uploadDocument,
 } from './api.js'
 import './App.css'
 
-const ROUTES = ['tasks', 'activity', 'files', 'analytics', 'settings']
+const ROUTES = ['tasks', 'activity', 'files', 'documents', 'analytics', 'settings']
+const DEMO_TASKS_STORAGE_KEY = 'pulse-ai-demo-tasks'
+const DEMO_TASKS = [
+  { id: 'demo-task-1', title: 'Review the product roadmap', completed: false },
+  { id: 'demo-task-2', title: 'Share the weekly team update', completed: false },
+  { id: 'demo-task-3', title: 'Organize project notes', completed: true },
+]
 const ROUTE_LABELS = {
   tasks: 'Tasks',
   activity: 'Activity & chat',
   files: 'Files',
+  documents: 'Documents & Q&A',
   analytics: 'Analytics',
   settings: 'Settings',
+}
+
+function createDemoId() {
+  return `demo-${Date.now()}-${Math.random().toString(16).slice(2)}`
+}
+
+function parseDemoTasks(serializedTasks) {
+  const parsedTasks = JSON.parse(serializedTasks)
+  if (
+    !Array.isArray(parsedTasks) ||
+    !parsedTasks.every((task) =>
+      task !== null &&
+      typeof task === 'object' &&
+      typeof task.id === 'string' &&
+      task.id.length > 0 &&
+      typeof task.title === 'string' &&
+      task.title.trim().length > 0 &&
+      task.title.length <= 240 &&
+      typeof task.completed === 'boolean',
+    )
+  ) {
+    throw new Error('Saved demo task data has an invalid format.')
+  }
+  return parsedTasks
+}
+
+function getDemoTasks() {
+  const serializedTasks = window.localStorage.getItem(DEMO_TASKS_STORAGE_KEY)
+  return serializedTasks === null
+    ? DEMO_TASKS.map((task) => ({ ...task }))
+    : parseDemoTasks(serializedTasks)
+}
+
+function saveDemoTasks(tasks) {
+  const serializedTasks = JSON.stringify(tasks)
+  if (window.localStorage.getItem(DEMO_TASKS_STORAGE_KEY) !== serializedTasks) {
+    window.localStorage.setItem(DEMO_TASKS_STORAGE_KEY, serializedTasks)
+  }
 }
 
 function mergeLatestRecords(current, incoming) {
@@ -48,6 +81,15 @@ function getRouteFromHash() {
 }
 
 function Icon({ name }) {
+  if (name === 'documents') {
+    return (
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10z" />
+        <path d="M13 3v7h7M8 14h8M8 17h5" />
+      </svg>
+    )
+  }
+
   if (name === 'files') {
     return (
       <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -118,31 +160,13 @@ function Toggle({ checked, onChange, label }) {
   )
 }
 
-function AuthPage({ busy, error, onLogin, onRegister, onModeChange }) {
-  const [mode, setMode] = useState('login')
-  const [name, setName] = useState('')
+function AuthPage({ onLogin }) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
-  const [adminToken, setAdminToken] = useState('')
-  const isRegistering = mode === 'register'
 
   async function submit(event) {
     event.preventDefault()
-    if (isRegistering) {
-      await onRegister({
-        name,
-        email,
-        password,
-        adminToken: adminToken || undefined,
-      })
-      return
-    }
-    await onLogin({ email, password })
-  }
-
-  function changeMode(nextMode) {
-    setMode(nextMode)
-    onModeChange()
+    await onLogin({ email })
   }
 
   return (
@@ -157,30 +181,14 @@ function AuthPage({ busy, error, onLogin, onRegister, onModeChange }) {
           <span>Pulse<span className="brand-ai"> AI</span></span>
         </a>
         <p className="overline">PULSEWORKS AI WORKSPACE</p>
-        <h1 id="auth-title">{isRegistering ? 'Create your account' : 'Welcome back'}</h1>
-        <p className="auth-subtitle">
-          {isRegistering
-            ? 'Register to join the shared workspace.'
-            : 'Sign in to continue to your workspace.'}
-        </p>
+        <h1 id="auth-title">Welcome back</h1>
+        <p className="auth-subtitle">Enter any email and password to open the demo workspace.</p>
 
         <form className="auth-form" onSubmit={submit}>
-          {isRegistering && (
-            <label className="auth-field">
-              <span>Name</span>
-              <input
-                autoComplete="name"
-                maxLength={80}
-                onChange={(event) => setName(event.target.value)}
-                required
-                value={name}
-              />
-            </label>
-          )}
           <label className="auth-field">
             <span>Email</span>
             <input
-              autoComplete="email"
+              autoComplete="off"
               maxLength={254}
               onChange={(event) => setEmail(event.target.value)}
               required
@@ -191,49 +199,15 @@ function AuthPage({ busy, error, onLogin, onRegister, onModeChange }) {
           <label className="auth-field">
             <span>Password</span>
             <input
-              autoComplete={isRegistering ? 'new-password' : 'current-password'}
-              maxLength={72}
-              minLength={isRegistering ? 12 : undefined}
+              autoComplete="off"
               onChange={(event) => setPassword(event.target.value)}
               required
               type="password"
               value={password}
             />
-            {isRegistering && <small>Use at least 12 characters.</small>}
           </label>
-          {isRegistering && (
-            <details className="admin-bootstrap-control">
-              <summary>Initial admin setup</summary>
-              <label className="auth-field">
-                <span>One-time admin setup token</span>
-                <input
-                  autoComplete="off"
-                  maxLength={256}
-                  onChange={(event) => setAdminToken(event.target.value)}
-                  type="password"
-                  value={adminToken}
-                />
-                <small>Only for the configured admin email during initial setup.</small>
-              </label>
-            </details>
-          )}
-          {error && <p className="auth-error" role="alert">{error}</p>}
-          <button className="primary-button auth-submit" disabled={busy} type="submit">
-            {busy ? 'Please wait…' : isRegistering ? 'Create account' : 'Sign in'}
-          </button>
+          <button className="primary-button auth-submit" type="submit">Sign in</button>
         </form>
-
-        <p className="auth-switch">
-          {isRegistering ? 'Already have an account?' : 'New to PulseWorks?'}
-          <button
-            className="text-button"
-            disabled={busy}
-            onClick={() => changeMode(isRegistering ? 'login' : 'register')}
-            type="button"
-          >
-            {isRegistering ? 'Sign in' : 'Create an account'}
-          </button>
-        </p>
       </section>
     </main>
   )
@@ -375,10 +349,10 @@ function TasksPage({
       <section className="panel ai-summary-panel" aria-labelledby="ai-summary-title">
         <div className="panel-heading">
           <div>
-            <h2 id="ai-summary-title">AI Task Auto-Summarizer</h2>
-            <p>Turn a long task brief into a concise summary and keep the key actions clear.</p>
+            <h2 id="ai-summary-title">Quick task summary</h2>
+            <p>Create a short summary in this browser without sending your text anywhere.</p>
           </div>
-          <span className="ai-summary-badge">AI ASSIST</span>
+          <span className="ai-summary-badge">LOCAL ONLY</span>
         </div>
         <form className="ai-summary-form" onSubmit={submitTaskSummary}>
           <label htmlFor="task-brief">Task brief</label>
@@ -392,7 +366,7 @@ function TasksPage({
             onChange={(event) => setTaskBrief(event.target.value)}
           />
           <div className="ai-summary-form-footer">
-            <span>{taskBrief.length}/3000 characters · 10 summaries per 15 minutes</span>
+            <span>{taskBrief.length}/3000 characters · processed locally</span>
             <button className="primary-button" disabled={summaryBusy} type="submit">
               {summaryBusy ? 'Summarizing…' : 'Summarize brief'}
             </button>
@@ -411,13 +385,13 @@ function TasksPage({
         <div className="panel-heading task-panel-heading">
           <div>
             <h2 id="task-list-title">All tasks</h2>
-            <p>Task changes are saved to the MongoDB database.</p>
+            <p>Demo tasks sync between tabs open at this same address.</p>
           </div>
           <div className="task-panel-actions">
             <span className={`connection-pill ${loadState}`}>
               <span />
               {loadState === 'success'
-                ? 'API connected'
+                ? 'Demo data'
                 : loadState === 'loading'
                   ? 'Connecting'
                   : 'Offline'}
@@ -441,7 +415,7 @@ function TasksPage({
         )}
 
         {loadState === 'loading' && (
-          <div className="task-loading" role="status">Loading tasks from the API…</div>
+          <div className="task-loading" role="status">Loading demo tasks…</div>
         )}
 
         {loadState === 'error' && (
@@ -456,7 +430,7 @@ function TasksPage({
         {loadState === 'success' && tasks.length === 0 && (
           <div className="task-empty">
             <h3>No tasks yet.</h3>
-            <p>Create a task to add the first record to MongoDB.</p>
+            <p>Create a task to add the first item to this demo.</p>
           </div>
         )}
 
@@ -476,7 +450,7 @@ function TasksPage({
                 />
                 <div className="task-content">
                   <h3>{task.title}</h3>
-                  <span>MongoDB · {task.id.slice(0, 8)}</span>
+                  <span>Demo task · {task.id.slice(0, 8)}</span>
                 </div>
                 <span className={`task-status ${task.completed ? 'status-done' : 'status-open'}`}>
                   {task.completed ? 'Completed' : 'In progress'}
@@ -547,7 +521,7 @@ function FilesPage({
         <div>
           <p className="overline">YOUR WORKSPACE, IN ONE PLACE</p>
           <h1>Files</h1>
-          <p className="page-subtitle">Upload files to Cloudinary and manage their saved links.</p>
+          <p className="page-subtitle">Preview and manage files in this browser session.</p>
         </div>
       </section>
 
@@ -556,10 +530,10 @@ function FilesPage({
         <div className="file-upload-controls">
           <input id="upload-file" name="upload-file" type="file" required />
           <button className="primary-button" disabled={operationBusy} type="submit">
-            {operationBusy ? 'Uploading…' : 'Upload to Cloudinary'}
+            {operationBusy ? 'Adding…' : 'Add to demo'}
           </button>
         </div>
-        <p>Files are limited to 10 MB. The uploaded link and file details are saved in MongoDB.</p>
+        <p>Files are kept in this tab only and are not uploaded or saved.</p>
       </form>
 
       <section className="panel files-panel" aria-labelledby="file-list-title">
@@ -570,13 +544,13 @@ function FilesPage({
           </div>
           <span className={`connection-pill ${loadState}`}>
             <span />
-            {loadState === 'success' ? 'API connected' : loadState === 'loading' ? 'Connecting' : 'Offline'}
+            {loadState === 'success' ? 'Demo data' : loadState === 'loading' ? 'Loading' : 'Offline'}
           </span>
         </div>
 
         {operationBusy && <div className="file-operation-status" role="status">Saving file changes…</div>}
         {operationError && <div className="file-operation-error" role="alert">{operationError}</div>}
-        {loadState === 'loading' && <div className="task-loading" role="status">Loading files from the API…</div>}
+        {loadState === 'loading' && <div className="task-loading" role="status">Loading demo files…</div>}
         {loadState === 'error' && (
           <div className="api-error" role="alert">
             <span>{loadError}</span>
@@ -586,7 +560,7 @@ function FilesPage({
         {loadState === 'success' && files.length === 0 && (
           <div className="task-empty">
             <h3>No files uploaded yet.</h3>
-            <p>Upload a file to store it in Cloudinary and save its link here.</p>
+            <p>Add a file to preview it in this tab.</p>
           </div>
         )}
         {files.length > 0 && (
@@ -638,6 +612,390 @@ function FilesPage({
           </div>
         )}
       </section>
+    </>
+  )
+}
+
+function DocumentsPage() {
+  const [authState, setAuthState] = useState('loading')
+  const [authMode, setAuthMode] = useState('login')
+  const [documentUser, setDocumentUser] = useState(null)
+  const [displayName, setDisplayName] = useState('')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [documents, setDocuments] = useState([])
+  const [documentsLoading, setDocumentsLoading] = useState(false)
+  const [selectedDocumentId, setSelectedDocumentId] = useState('')
+  const [question, setQuestion] = useState('')
+  const [answer, setAnswer] = useState('')
+  const [sources, setSources] = useState([])
+  const [action, setAction] = useState('')
+  const [authError, setAuthError] = useState('')
+  const [documentError, setDocumentError] = useState('')
+  const [retryCount, setRetryCount] = useState(0)
+
+  useEffect(() => {
+    let active = true
+    async function loadSession() {
+      setAuthState('loading')
+      setAuthError('')
+      try {
+        const user = await getCurrentUser()
+        if (!active) return
+        if (!user) {
+          setDocumentUser(null)
+          setAuthState('unauthenticated')
+          return
+        }
+        setDocumentUser(user)
+        setAuthState('authenticated')
+        setDocumentsLoading(true)
+        try {
+          const records = await getDocuments()
+          if (active) {
+            setDocuments(records)
+            setDocumentError('')
+          }
+        } catch (error) {
+          if (active) setDocumentError(error.message)
+        } finally {
+          if (active) setDocumentsLoading(false)
+        }
+      } catch (error) {
+        if (active) {
+          setAuthError(error.message)
+          setAuthState('error')
+        }
+      }
+    }
+
+    loadSession()
+    return () => {
+      active = false
+    }
+  }, [retryCount])
+
+  async function refreshDocuments() {
+    setDocumentsLoading(true)
+    setDocumentError('')
+    try {
+      const records = await getDocuments()
+      setDocuments(records)
+    } catch (error) {
+      setDocumentError(error.message)
+    } finally {
+      setDocumentsLoading(false)
+    }
+  }
+
+  async function submitAuthentication(event) {
+    event.preventDefault()
+    setAction('auth')
+    setAuthError('')
+    try {
+      const user = authMode === 'register'
+        ? await registerDocumentUser({ name: displayName, email, password })
+        : await loginDocumentUser({ email, password })
+      setDocumentUser(user)
+      setAuthState('authenticated')
+      setPassword('')
+      await refreshDocuments()
+    } catch (error) {
+      setAuthError(error.message)
+    } finally {
+      setAction('')
+    }
+  }
+
+  async function signOutDocumentUser() {
+    setAction('signout')
+    setAuthError('')
+    try {
+      await logoutDocumentUser()
+      setDocumentUser(null)
+      setDocuments([])
+      setSelectedDocumentId('')
+      setAnswer('')
+      setSources([])
+      setAuthState('unauthenticated')
+    } catch (error) {
+      setAuthError(error.message)
+    } finally {
+      setAction('')
+    }
+  }
+
+  async function submitUpload(event) {
+    event.preventDefault()
+    const form = event.currentTarget
+    const file = form.elements.namedItem('document-file').files[0]
+    if (!file) return
+
+    setAction('upload')
+    setDocumentError('')
+    try {
+      const document = await uploadDocument(file)
+      setDocuments((current) => [document, ...current])
+      setSelectedDocumentId(document.id)
+      setAnswer('')
+      setSources([])
+      form.reset()
+    } catch (error) {
+      setDocumentError(error.message)
+    } finally {
+      setAction('')
+    }
+  }
+
+  async function submitQuestion(event) {
+    event.preventDefault()
+    if (!selectedDocumentId) return
+
+    setAction('ask')
+    setDocumentError('')
+    setAnswer('')
+    setSources([])
+    try {
+      const result = await askDocument(selectedDocumentId, question)
+      setAnswer(result.answer)
+      setSources(result.sources)
+    } catch (error) {
+      setDocumentError(error.message)
+    } finally {
+      setAction('')
+    }
+  }
+
+  async function removeDocument(document) {
+    if (!window.confirm(`Delete "${document.name}" and its indexed content?`)) return
+
+    setAction('delete')
+    setDocumentError('')
+    try {
+      await deleteDocument(document.id)
+      setDocuments((current) => current.filter((item) => item.id !== document.id))
+      if (selectedDocumentId === document.id) {
+        setSelectedDocumentId('')
+        setAnswer('')
+        setSources([])
+      }
+    } catch (error) {
+      setDocumentError(error.message)
+    } finally {
+      setAction('')
+    }
+  }
+
+  const selectedDocument = documents.find((document) => document.id === selectedDocumentId)
+
+  if (authState === 'loading') {
+    return <div className="task-loading" role="status">Connecting to the document service…</div>
+  }
+
+  if (authState === 'error') {
+    return (
+      <section className="documents-auth-card" aria-labelledby="documents-auth-title">
+        <p className="overline">DOCUMENT WORKSPACE</p>
+        <h1 id="documents-auth-title">Connect to the API</h1>
+        <p>Start the backend and check its MongoDB configuration, then retry.</p>
+        <div className="file-operation-error" role="alert">{authError}</div>
+        <button className="primary-button" onClick={() => setRetryCount((count) => count + 1)} type="button">
+          Retry connection
+        </button>
+      </section>
+    )
+  }
+
+  if (authState === 'unauthenticated') {
+    return (
+      <section className="documents-auth-card" aria-labelledby="documents-auth-title">
+        <p className="overline">PRIVATE DOCUMENT WORKSPACE</p>
+        <h1 id="documents-auth-title">{authMode === 'register' ? 'Create an account' : 'Sign in to Documents'}</h1>
+        <p>This area uses a separate backend account; your browser-only demo session stays unchanged.</p>
+        <form className="documents-auth-form" onSubmit={submitAuthentication}>
+          {authMode === 'register' && (
+            <label>
+              <span>Name</span>
+              <input
+                autoComplete="name"
+                maxLength={80}
+                onChange={(event) => setDisplayName(event.target.value)}
+                required
+                value={displayName}
+              />
+            </label>
+          )}
+          <label>
+            <span>Email</span>
+            <input
+              autoComplete="email"
+              onChange={(event) => setEmail(event.target.value)}
+              required
+              type="email"
+              value={email}
+            />
+          </label>
+          <label>
+            <span>Password</span>
+            <input
+              autoComplete={authMode === 'register' ? 'new-password' : 'current-password'}
+              maxLength={72}
+              minLength={authMode === 'register' ? 12 : undefined}
+              onChange={(event) => setPassword(event.target.value)}
+              required
+              type="password"
+              value={password}
+            />
+          </label>
+          {authError && <p className="file-operation-error" role="alert">{authError}</p>}
+          <button className="primary-button" disabled={action === 'auth'} type="submit">
+            {action === 'auth' ? 'Connecting…' : authMode === 'register' ? 'Create account' : 'Sign in'}
+          </button>
+        </form>
+        <button
+          className="text-button documents-auth-switch"
+          onClick={() => {
+            setAuthMode((mode) => mode === 'login' ? 'register' : 'login')
+            setAuthError('')
+          }}
+          type="button"
+        >
+          {authMode === 'register' ? 'I already have an account' : 'Create a document account'}
+        </button>
+      </section>
+    )
+  }
+
+  return (
+    <>
+      <section className="page-intro">
+        <div>
+          <p className="overline">PRIVATE DOCUMENT WORKSPACE</p>
+          <h1>Documents &amp; Q&amp;A</h1>
+          <p className="page-subtitle">Upload a PDF or text document, then ask questions grounded in its contents.</p>
+        </div>
+        <div className="documents-account">
+          <span>{documentUser?.email}</span>
+          <button className="text-button" disabled={action === 'signout'} onClick={signOutDocumentUser} type="button">
+            Sign out
+          </button>
+        </div>
+      </section>
+
+      <p className="documents-privacy-note">
+        Documents are private to your account. Their text is sent to the server-configured OpenAI and Pinecone services for processing.
+      </p>
+
+      <form className="file-upload-form" onSubmit={submitUpload}>
+        <label htmlFor="document-file">Add a document</label>
+        <div className="file-upload-controls">
+          <input
+            accept=".pdf,.txt,.md,application/pdf,text/plain,text/markdown"
+            id="document-file"
+            name="document-file"
+            required
+            type="file"
+          />
+          <button className="primary-button" disabled={Boolean(action)} type="submit">
+            {action === 'upload' ? 'Processing…' : 'Upload & index'}
+          </button>
+        </div>
+        <p>PDF, TXT, and Markdown · up to 10 MB · text-based PDFs only</p>
+      </form>
+
+      {documentError && <div className="documents-error" role="alert">{documentError}</div>}
+
+      <section className="panel documents-panel" aria-labelledby="documents-list-title">
+        <div className="panel-heading files-panel-heading">
+          <div>
+            <h2 id="documents-list-title">Your documents</h2>
+            <p>{documents.length} {documents.length === 1 ? 'document' : 'documents'}</p>
+          </div>
+          <button className="text-button" disabled={documentsLoading} onClick={refreshDocuments} type="button">
+            {documentsLoading ? 'Refreshing…' : 'Refresh'}
+          </button>
+        </div>
+        {documentsLoading && <div className="task-loading" role="status">Loading documents…</div>}
+        {!documentsLoading && documents.length === 0 && (
+          <div className="task-empty">
+            <h3>No documents yet.</h3>
+            <p>Upload a PDF or text file to start asking questions.</p>
+          </div>
+        )}
+        {documents.length > 0 && (
+          <div className="documents-list">
+            {documents.map((document) => (
+              <article className={`document-row ${selectedDocumentId === document.id ? 'document-row-selected' : ''}`} key={document.id}>
+                <button
+                  aria-pressed={selectedDocumentId === document.id}
+                  className="document-select"
+                  onClick={() => {
+                    setSelectedDocumentId(document.id)
+                    setAnswer('')
+                    setSources([])
+                  }}
+                  type="button"
+                >
+                  <strong>{document.name}</strong>
+                  <span>{document.contentType} · {formatFileSize(document.bytes)} · {document.chunkCount} sections</span>
+                </button>
+                <button
+                  aria-label={`Delete document: ${document.name}`}
+                  className="delete-task-button"
+                  disabled={Boolean(action)}
+                  onClick={() => removeDocument(document)}
+                  type="button"
+                >
+                  ×
+                </button>
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {selectedDocument && (
+        <section className="panel document-question-panel" aria-labelledby="document-question-title">
+          <div className="panel-heading">
+            <div>
+              <h2 id="document-question-title">Ask about {selectedDocument.name}</h2>
+              <p>Answers use relevant passages from this document.</p>
+            </div>
+          </div>
+          <form className="document-question-form" onSubmit={submitQuestion}>
+            <label className="visually-hidden" htmlFor="document-question">Your question</label>
+            <textarea
+              id="document-question"
+              maxLength={1000}
+              onChange={(event) => setQuestion(event.target.value)}
+              placeholder="What are the main decisions in this document?"
+              required
+              rows={3}
+              value={question}
+            />
+            <button className="primary-button" disabled={!question.trim() || Boolean(action)} type="submit">
+              {action === 'ask' ? 'Searching…' : 'Ask document'}
+            </button>
+          </form>
+          {answer && (
+            <div className="document-answer" aria-live="polite">
+              <h3>Answer</h3>
+              <p>{answer}</p>
+              {sources.length > 0 && (
+                <div className="document-sources">
+                  <h4>Sources</h4>
+                  {sources.map((source) => (
+                    <blockquote key={source.label}>
+                      <strong>{source.label}</strong>
+                      <p>{source.excerpt}</p>
+                    </blockquote>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      )}
     </>
   )
 }
@@ -720,7 +1078,7 @@ function AnalyticsPage({ tasks, loadState }) {
           </div>
           <div className="analytics-source">
             <span className={`source-indicator ${loadState}`} />
-            {loadState === 'success' ? 'Live data from MongoDB' : loadState === 'loading' ? 'Connecting to task API' : 'API connection unavailable'}
+            {loadState === 'success' ? 'Local demo data' : loadState === 'loading' ? 'Loading demo tasks' : 'Demo data unavailable'}
           </div>
         </section>
       </div>
@@ -788,7 +1146,6 @@ function SettingsPage({
   onShowCompletedChange,
   compactView,
   onCompactViewChange,
-  loadState,
   currentUser,
   users,
   usersLoadState,
@@ -846,23 +1203,23 @@ function SettingsPage({
       <section className="panel api-settings-panel" aria-labelledby="api-settings-title">
         <div className="panel-heading">
           <div>
-            <h2 id="api-settings-title">Database connection</h2>
-            <p>Task and file records are stored in MongoDB through the Express API.</p>
+            <h2 id="api-settings-title">Demo mode</h2>
+            <p>This workspace runs in your browser and does not use a login API or database.</p>
           </div>
-          <span className={`connection-pill ${loadState}`}>
+          <span className="connection-pill success">
             <span />
-            {loadState === 'success' ? 'Connected' : loadState === 'loading' ? 'Connecting' : 'Offline'}
+            Local
           </span>
         </div>
         <dl className="api-details">
-          <div><dt>Database</dt><dd>MongoDB</dd></div>
-          <div><dt>Methods</dt><dd>GET · POST · PUT · DELETE</dd></div>
-          <div><dt>Credentials</dt><dd>Server-side only</dd></div>
-          <div><dt>Endpoints</dt><dd>/api/tasks · /api/files</dd></div>
+          <div><dt>Sign in</dt><dd>Any email and password</dd></div>
+          <div><dt>Credentials</dt><dd>Not saved</dd></div>
+          <div><dt>Task sync</dt><dd>Tabs at the same address only</dd></div>
+          <div><dt>This address</dt><dd>{window.location.origin}</dd></div>
+          <div><dt>Other demo data</dt><dd>Current tab only</dd></div>
         </dl>
         <p className="safe-data-note">
-          Configure MongoDB and Cloudinary on the server. Their credentials are
-          never sent to the browser; task and file names are rendered as plain text.
+          Credentials are never stored. Tasks are saved only in this browser; do not enter a real password.
         </p>
       </section>
 
@@ -900,7 +1257,7 @@ function ActivityPage({
   const [sending, setSending] = useState(false)
   const [sendError, setSendError] = useState('')
   const latestMessageRef = useRef(null)
-  const socketConnected = socketState === 'connected'
+  const socketConnected = socketState === 'connected' || socketState === 'demo'
 
   useEffect(() => {
     latestMessageRef.current?.scrollIntoView({ block: 'end' })
@@ -930,12 +1287,12 @@ function ActivityPage({
           <p className="overline">LIVE WORKSPACE</p>
           <h1>Activity &amp; chat</h1>
           <p className="page-subtitle">
-            Follow workspace changes and talk with your team in real time.
+          Preview demo updates and try the local chat.
           </p>
         </div>
         <span className={`live-connection-pill ${socketConnected ? 'connected' : ''}`}>
           <span />
-          {socketConnected ? 'Live' : 'Reconnecting'}
+          {socketState === 'demo' ? 'Demo' : socketConnected ? 'Live' : 'Reconnecting'}
         </span>
       </section>
 
@@ -993,7 +1350,7 @@ function ActivityPage({
             </div>
             <span className={`chat-connection-status ${socketConnected ? 'connected' : ''}`}>
               <span />
-              {socketConnected ? 'Connected' : socketState === 'connecting' ? 'Connecting' : 'Offline'}
+              {socketState === 'demo' ? 'Demo' : socketConnected ? 'Connected' : socketState === 'connecting' ? 'Connecting' : 'Offline'}
             </span>
           </div>
           {chatLoadError && (
@@ -1061,67 +1418,40 @@ function ActivityPage({
 
 function App() {
   const [activePage, setActivePage] = useState(getRouteFromHash)
-  const [authState, setAuthState] = useState('loading')
+  const [authState, setAuthState] = useState('unauthenticated')
   const [currentUser, setCurrentUser] = useState(null)
-  const [authBusy, setAuthBusy] = useState(false)
-  const [authError, setAuthError] = useState('')
   const [tasks, setTasks] = useState([])
   const [files, setFiles] = useState([])
   const [users, setUsers] = useState([])
-  const [loadState, setLoadState] = useState('loading')
-  const [filesLoadState, setFilesLoadState] = useState('loading')
-  const [usersLoadState, setUsersLoadState] = useState('loading')
-  const [loadError, setLoadError] = useState('')
-  const [filesLoadError, setFilesLoadError] = useState('')
-  const [usersLoadError, setUsersLoadError] = useState('')
+  const loadState = 'success'
+  const filesLoadState = 'success'
+  const usersLoadState = 'success'
+  const loadError = ''
+  const filesLoadError = ''
+  const usersLoadError = ''
   const [operationError, setOperationError] = useState('')
-  const [operationBusy, setOperationBusy] = useState(false)
+  const operationBusy = false
+  const [taskSyncEnabled, setTaskSyncEnabled] = useState(false)
   const [fileOperationError, setFileOperationError] = useState('')
-  const [fileOperationBusy, setFileOperationBusy] = useState(false)
-  const [usersOperationError, setUsersOperationError] = useState('')
-  const [usersOperationBusy, setUsersOperationBusy] = useState(false)
-  const [retryCount, setRetryCount] = useState(0)
-  const [filesRetryCount, setFilesRetryCount] = useState(0)
-  const [usersRetryCount, setUsersRetryCount] = useState(0)
+  const fileOperationBusy = false
+  const usersOperationError = ''
+  const usersOperationBusy = false
   const [taskSearch, setTaskSearch] = useState('')
   const [showCompleted, setShowCompleted] = useState(true)
   const [compactView, setCompactView] = useState(false)
   const [summaryBusy, setSummaryBusy] = useState(false)
   const [summaryError, setSummaryError] = useState('')
   const [activities, setActivities] = useState([])
-  const [activityLoadState, setActivityLoadState] = useState('loading')
-  const [activityLoadError, setActivityLoadError] = useState('')
+  const activityLoadState = 'success'
+  const activityLoadError = ''
   const [chatMessages, setChatMessages] = useState([])
-  const [chatLoadState, setChatLoadState] = useState('loading')
-  const [chatLoadError, setChatLoadError] = useState('')
-  const [workspaceSocketState, setWorkspaceSocketState] = useState('connecting')
+  const chatLoadState = 'success'
+  const chatLoadError = ''
+  const workspaceSocketState = 'demo'
   const [onlineCount, setOnlineCount] = useState(0)
   const [unreadNotifications, setUnreadNotifications] = useState(0)
-  const [activityRetryCount, setActivityRetryCount] = useState(0)
-  const [chatRetryCount, setChatRetryCount] = useState(0)
-  const workspaceSocketRef = useRef(null)
+  const demoFileUrlsRef = useRef(new Set())
   const activePageRef = useRef(activePage)
-  const isAdmin = currentUser?.role === 'admin'
-
-  useEffect(() => {
-    const controller = new AbortController()
-
-    async function loadSession() {
-      try {
-        const user = await getCurrentUser({ signal: controller.signal })
-        setCurrentUser(user)
-        setAuthState(user ? 'authenticated' : 'unauthenticated')
-      } catch (error) {
-        if (error.name === 'AbortError') return
-        console.error('Could not verify the current session.', error)
-        setAuthError('Could not reach the authentication service. Check the API and try again.')
-        setAuthState('unauthenticated')
-      }
-    }
-
-    loadSession()
-    return () => controller.abort()
-  }, [])
 
   useEffect(() => {
     function syncRoute() {
@@ -1138,392 +1468,221 @@ function App() {
   }, [])
 
   useEffect(() => {
-    if (authState !== 'authenticated') return undefined
-    const controller = new AbortController()
-
-    async function fetchActivity() {
-      setActivityLoadState('loading')
-      setActivityLoadError('')
-      try {
-        const records = await getWorkspaceActivity({ signal: controller.signal })
-        setActivities((current) => mergeLatestRecords(current, records))
-        setActivityLoadState('success')
-      } catch (error) {
-        if (error.name === 'AbortError') return
-        console.error('Could not load workspace activity.', error)
-        setActivityLoadError('Could not load workspace activity. Check the API connection and try again.')
-        setActivityLoadState('error')
-      }
-    }
-
-    fetchActivity()
-    return () => controller.abort()
-  }, [activityRetryCount, authState])
-
-  useEffect(() => {
-    if (authState !== 'authenticated') return undefined
-    const controller = new AbortController()
-
-    async function fetchChatMessages() {
-      setChatLoadState('loading')
-      setChatLoadError('')
-      try {
-        const records = await getWorkspaceChatMessages({ signal: controller.signal })
-        setChatMessages((current) => mergeLatestRecords(current, records))
-        setChatLoadState('success')
-      } catch (error) {
-        if (error.name === 'AbortError') return
-        console.error('Could not load workspace chat history.', error)
-        setChatLoadError('Could not load chat history. Check the API connection and try again.')
-        setChatLoadState('error')
-      }
-    }
-
-    fetchChatMessages()
-    return () => controller.abort()
-  }, [authState, chatRetryCount])
-
-  useEffect(() => {
-    if (authState !== 'authenticated' || !currentUser) {
-      return undefined
-    }
-
-    const socket = io({ withCredentials: true })
-    workspaceSocketRef.current = socket
-
-    socket.on('connect', () => setWorkspaceSocketState('connected'))
-    socket.io.on('reconnect_attempt', () => setWorkspaceSocketState('connecting'))
-    socket.on('disconnect', () => {
-      setWorkspaceSocketState('disconnected')
-      setOnlineCount(0)
-    })
-    socket.on('connect_error', (error) => {
-      console.error('Could not connect to workspace realtime services.', error)
-      setWorkspaceSocketState('disconnected')
-    })
-    socket.on('workspace:presence', (presence) => {
-      if (Number.isInteger(presence?.online) && presence.online >= 0) {
-        setOnlineCount(presence.online)
-      }
-    })
-    socket.on('workspace:activity', (item) => {
-      if (!isWorkspaceActivity(item)) return
-      setActivities((current) => mergeLatestRecords(current, [item]))
-      if (item.actorId !== currentUser.id && activePageRef.current !== 'activity') {
-        setUnreadNotifications((count) => count + 1)
-      }
-    })
-    socket.on('chat:message', (message) => {
-      if (!isWorkspaceChatMessage(message)) return
-      setChatMessages((current) => mergeLatestRecords(current, [message]))
-      if (message.senderId !== currentUser.id && activePageRef.current !== 'activity') {
-        setUnreadNotifications((count) => count + 1)
-      }
-    })
-
-    socket.connect()
+    const fileUrls = demoFileUrlsRef.current
     return () => {
-      socket.disconnect()
-      if (workspaceSocketRef.current === socket) {
-        workspaceSocketRef.current = null
+      for (const url of fileUrls) {
+        URL.revokeObjectURL(url)
       }
     }
-  }, [authState, currentUser])
+  }, [])
 
   useEffect(() => {
-    if (authState !== 'authenticated') return undefined
-    const controller = new AbortController()
+    if (authState !== 'authenticated' || !taskSyncEnabled) return undefined
 
-    async function fetchTasks() {
-      setLoadState('loading')
-      setLoadError('')
-
+    function syncTasksFromAnotherTab(event) {
+      if (event.key !== DEMO_TASKS_STORAGE_KEY || event.newValue === null) return
       try {
-        const validTasks = await getTasks({ signal: controller.signal })
-        setTasks(validTasks)
-        setLoadState('success')
+        setTasks(parseDemoTasks(event.newValue))
+        setOperationError('')
       } catch (error) {
-        if (error.name === 'AbortError') {
-          return
-        }
-
-        console.error('Could not load tasks from the API.', error)
-        setLoadError('Could not load tasks. Check the API and MongoDB connection, then try again.')
-        setLoadState('error')
+        console.error('Could not sync demo tasks from another tab.', error)
+        setOperationError('Could not sync shared tasks. The saved browser data is invalid.')
       }
     }
 
-    fetchTasks()
-    return () => controller.abort()
-  }, [authState, retryCount])
+    window.addEventListener('storage', syncTasksFromAnotherTab)
+    return () => window.removeEventListener('storage', syncTasksFromAnotherTab)
+  }, [authState, taskSyncEnabled])
 
-  useEffect(() => {
-    if (authState !== 'authenticated') return undefined
-    const controller = new AbortController()
+  function addActivity(type, summary) {
+    if (!currentUser) return
+    const activity = {
+      id: createDemoId(),
+      type,
+      actorId: currentUser.id,
+      actorName: currentUser.name,
+      summary,
+      createdAt: new Date().toISOString(),
+    }
+    setActivities((current) => mergeLatestRecords(current, [activity]))
+  }
 
-    async function fetchFiles() {
-      setFilesLoadState('loading')
-      setFilesLoadError('')
+  function signIn({ email }) {
+    let sharedTasks = DEMO_TASKS.map((task) => ({ ...task }))
+    let canSyncTasks = true
+    try {
+      sharedTasks = getDemoTasks()
+    } catch (error) {
+      console.error('Could not load shared demo tasks.', error)
+      canSyncTasks = false
+      setOperationError('Could not load shared tasks from this browser. Cross-tab sync is unavailable.')
+    }
+    if (canSyncTasks) {
       try {
-        const validFiles = await getFiles({ signal: controller.signal })
-        setFiles(validFiles)
-        setFilesLoadState('success')
+        saveDemoTasks(sharedTasks)
       } catch (error) {
-        if (error.name === 'AbortError') return
-        console.error('Could not load files from the API.', error)
-        setFilesLoadError('Could not load files. Check the API and MongoDB connection, then try again.')
-        setFilesLoadState('error')
+        console.error('Could not initialize shared demo tasks.', error)
+        canSyncTasks = false
+        setOperationError('Could not save shared tasks in this browser. Cross-tab sync is unavailable.')
       }
     }
-
-    fetchFiles()
-    return () => controller.abort()
-  }, [authState, filesRetryCount])
-
-  useEffect(() => {
-    if (authState !== 'authenticated' || activePage !== 'settings' || !isAdmin) {
-      return undefined
+    const normalizedEmail = email.trim()
+    const name = normalizedEmail.split('@')[0]
+      .replace(/[._-]+/g, ' ')
+      .replace(/\b\w/g, (letter) => letter.toUpperCase())
+    const user = {
+      id: createDemoId(),
+      name: name || 'Demo User',
+      email: normalizedEmail,
+      role: 'member',
+      createdAt: new Date().toISOString(),
     }
-    const controller = new AbortController()
+    const now = new Date().toISOString()
+    setCurrentUser(user)
+    setTasks(sharedTasks)
+    setTaskSyncEnabled(canSyncTasks)
+    setFiles([])
+    setUsers([])
+    setActivities([{
+      id: createDemoId(),
+      type: 'user.joined',
+      actorId: user.id,
+      actorName: user.name,
+      summary: 'started a demo session',
+      createdAt: now,
+    }])
+    setChatMessages([])
+    setOnlineCount(1)
+    setUnreadNotifications(0)
+    setAuthState('authenticated')
+    return true
+  }
 
-    async function fetchUsers() {
-      setUsersLoadState('loading')
-      setUsersLoadError('')
-      try {
-        const validUsers = await getUsers({ signal: controller.signal })
-        setUsers(validUsers)
-        setUsersLoadState('success')
-      } catch (error) {
-        if (error.name === 'AbortError') return
-        console.error('Could not load workspace users.', error)
-        setUsersLoadError('Could not load users. Check the API connection, then try again.')
-        setUsersLoadState('error')
-      }
-    }
+  function updateSharedTasks(updatedTasks) {
+    setTasks(updatedTasks)
+    if (!taskSyncEnabled) return
 
-    fetchUsers()
-    return () => controller.abort()
-  }, [activePage, authState, isAdmin, usersRetryCount])
-
-  async function completeAuthentication(action, credentials) {
-    setAuthBusy(true)
-    setAuthError('')
     try {
-      const user = await action(credentials)
-      setCurrentUser(user)
-      setTasks([])
-      setFiles([])
-      setUsers([])
-      setActivities([])
-      setChatMessages([])
-      setUnreadNotifications(0)
-      setWorkspaceSocketState('connecting')
-      setAuthState('authenticated')
-      return true
+      saveDemoTasks(updatedTasks)
+      setOperationError('')
     } catch (error) {
-      console.error('Authentication request failed.', error)
-      setAuthError(error.message)
-      return false
-    } finally {
-      setAuthBusy(false)
+      console.error('Could not save demo tasks in browser storage.', error)
+      setOperationError('Could not save shared tasks in this browser. Cross-tab sync is unavailable.')
     }
   }
 
-  function signIn(credentials) {
-    return completeAuthentication(loginApi, credentials)
-  }
-
-  function createAccount(credentials) {
-    return completeAuthentication(registerApi, credentials)
-  }
-
-  async function signOut() {
-    setAuthBusy(true)
-    setAuthError('')
-    try {
-      await logoutApi()
-      setCurrentUser(null)
-      setTasks([])
-      setFiles([])
-      setUsers([])
-      setActivities([])
-      setChatMessages([])
-      setUnreadNotifications(0)
-      setAuthState('unauthenticated')
-    } catch (error) {
-      console.error('Could not sign out.', error)
-      setAuthError('Could not sign out. Please try again.')
-    } finally {
-      setAuthBusy(false)
+  function signOut() {
+    for (const url of demoFileUrlsRef.current) {
+      URL.revokeObjectURL(url)
     }
+    demoFileUrlsRef.current.clear()
+    setCurrentUser(null)
+    setTasks([])
+    setFiles([])
+    setUsers([])
+    setActivities([])
+    setChatMessages([])
+    setUnreadNotifications(0)
+    setOperationError('')
+    setTaskSyncEnabled(false)
+    setAuthState('unauthenticated')
   }
 
-  async function changeUserRole(userId, role) {
-    setUsersOperationBusy(true)
-    setUsersOperationError('')
-    try {
-      const updatedUser = await updateApiUserRole(userId, role)
-      setUsers((currentUsers) =>
-        currentUsers.map((user) => user.id === userId ? updatedUser : user),
-      )
-    } catch (error) {
-      console.error('Could not update workspace user role.', error)
-      setUsersOperationError(error.message)
-    } finally {
-      setUsersOperationBusy(false)
-    }
+  function changeUserRole(userId, role) {
+    setUsers((currentUsers) =>
+      currentUsers.map((user) => user.id === userId ? { ...user, role } : user),
+    )
   }
 
   async function summarizeTask(text) {
     setSummaryBusy(true)
     setSummaryError('')
-    try {
-      return await summarizeApiTask(text)
-    } catch (error) {
-      console.error('Could not summarize task brief.', error)
-      setSummaryError(error.message)
-      return ''
-    } finally {
-      setSummaryBusy(false)
-    }
+    const words = text.trim().split(/\s+/)
+    const summary = `${words.slice(0, 35).join(' ')}${words.length > 35 ? '…' : ''}`
+    setSummaryBusy(false)
+    return summary
   }
 
   function sendWorkspaceMessage(text) {
-    const socket = workspaceSocketRef.current
-    if (!socket?.connected) {
-      return Promise.reject(new Error('Chat is offline. Wait for the connection to return and try again.'))
+    if (!currentUser) return Promise.reject(new Error('Sign in to send a demo message.'))
+    const message = {
+      id: createDemoId(),
+      senderId: currentUser.id,
+      senderName: currentUser.name,
+      text,
+      createdAt: new Date().toISOString(),
     }
-
-    return new Promise((resolve, reject) => {
-      socket.timeout(10_000).emit('chat:send', { text }, (timeoutError, response) => {
-        if (timeoutError) {
-          reject(new Error('Chat confirmation timed out. Check the conversation before retrying.'))
-          return
-        }
-        if (typeof response?.error === 'string') {
-          reject(new Error(response.error))
-          return
-        }
-        if (!isWorkspaceChatMessage(response?.message)) {
-          reject(new Error('Chat service returned an invalid response.'))
-          return
-        }
-        resolve()
-      })
-    })
+    setChatMessages((current) => mergeLatestRecords(current, [message]))
+    return Promise.resolve()
   }
 
-  async function toggleTask(task) {
-    setOperationBusy(true)
-    setOperationError('')
-    try {
-      const updatedTask = await updateApiTask({ ...task, completed: !task.completed })
-      setTasks((currentTasks) =>
-        currentTasks.map((currentTask) =>
-          currentTask.id === task.id ? updatedTask : currentTask,
-        ),
-      )
-    } catch (error) {
-      console.error('Could not update task in MongoDB.', error)
-      setOperationError('Could not update this task. Please try again.')
-    } finally {
-      setOperationBusy(false)
-    }
+  function toggleTask(task) {
+    const updatedTask = { ...task, completed: !task.completed }
+    updateSharedTasks(
+      tasks.map((currentTask) =>
+        currentTask.id === task.id ? updatedTask : currentTask,
+      ),
+    )
+    addActivity(
+      updatedTask.completed ? 'task.completed' : 'task.reopened',
+      `${updatedTask.completed ? 'completed' : 'reopened'} task "${updatedTask.title}"`,
+    )
   }
 
-  async function createTask(title) {
-    setOperationBusy(true)
-    setOperationError('')
-    try {
-      const createdTask = await createApiTask(title)
-      setTasks((currentTasks) => [createdTask, ...currentTasks])
-      return true
-    } catch (error) {
-      console.error('Could not create task in MongoDB.', error)
-      setOperationError('Could not create this task. Please try again.')
+  function createTask(title) {
+    const createdTask = { id: createDemoId(), title, completed: false }
+    updateSharedTasks([createdTask, ...tasks])
+    addActivity('task.created', `created task "${title}"`)
+    return true
+  }
+
+  function removeTask(task) {
+    updateSharedTasks(tasks.filter((currentTask) => currentTask.id !== task.id))
+    addActivity('task.deleted', `deleted task "${task.title}"`)
+  }
+
+  function uploadFile(file) {
+    if (file.size > 10 * 1024 * 1024) {
+      setFileOperationError('Files must be 10 MB or smaller.')
       return false
-    } finally {
-      setOperationBusy(false)
     }
-  }
-
-  async function removeTask(task) {
-    setOperationBusy(true)
-    setOperationError('')
-    try {
-      await deleteApiTask(task.id)
-      setTasks((currentTasks) =>
-        currentTasks.filter((currentTask) => currentTask.id !== task.id),
-      )
-    } catch (error) {
-      console.error('Could not delete task from MongoDB.', error)
-      setOperationError('Could not delete this task. Please try again.')
-    } finally {
-      setOperationBusy(false)
+    const url = URL.createObjectURL(file)
+    demoFileUrlsRef.current.add(url)
+    const demoFile = {
+      id: createDemoId(),
+      name: file.name,
+      url,
+      format: file.name.split('.').pop() || 'file',
+      bytes: file.size,
+      contentType: file.type,
+      createdAt: new Date().toISOString(),
     }
-  }
-
-  async function uploadFile(file) {
-    setFileOperationBusy(true)
     setFileOperationError('')
-    try {
-      const uploadedFile = await uploadApiFile(file)
-      setFiles((currentFiles) => [uploadedFile, ...currentFiles])
-      return true
-    } catch (error) {
-      console.error('Could not upload file to Cloudinary.', error)
-      setFileOperationError('Could not upload this file. Check the Cloudinary configuration and try again.')
-      return false
-    } finally {
-      setFileOperationBusy(false)
-    }
+    setFiles((currentFiles) => [demoFile, ...currentFiles])
+    addActivity('file.created', `added file "${file.name}" to the demo`)
+    return true
   }
 
-  async function renameFile(fileId, name) {
-    setFileOperationBusy(true)
+  function renameFile(fileId, name) {
+    setFiles((currentFiles) =>
+      currentFiles.map((file) => file.id === fileId ? { ...file, name } : file),
+    )
     setFileOperationError('')
-    try {
-      const updatedFile = await updateApiFile(fileId, name)
-      setFiles((currentFiles) =>
-        currentFiles.map((file) => file.id === fileId ? updatedFile : file),
-      )
-      return true
-    } catch (error) {
-      console.error('Could not rename file in MongoDB.', error)
-      setFileOperationError('Could not rename this file. Please try again.')
-      return false
-    } finally {
-      setFileOperationBusy(false)
-    }
+    return true
   }
 
-  async function removeFile(file) {
-    setFileOperationBusy(true)
-    setFileOperationError('')
-    try {
-      await deleteApiFile(file.id)
-      setFiles((currentFiles) => currentFiles.filter((currentFile) => currentFile.id !== file.id))
-    } catch (error) {
-      console.error('Could not delete file from Cloudinary and MongoDB.', error)
-      setFileOperationError('Could not delete this file. Please try again.')
-    } finally {
-      setFileOperationBusy(false)
+  function removeFile(file) {
+    if (demoFileUrlsRef.current.has(file.url)) {
+      URL.revokeObjectURL(file.url)
+      demoFileUrlsRef.current.delete(file.url)
     }
-  }
-
-  if (authState === 'loading') {
-    return <main className="auth-loading" role="status">Checking your session…</main>
+    setFiles((currentFiles) => currentFiles.filter((currentFile) => currentFile.id !== file.id))
+    addActivity('file.deleted', `removed file "${file.name}" from the demo`)
   }
 
   if (authState !== 'authenticated' || !currentUser) {
     return (
-      <AuthPage
-        busy={authBusy}
-        error={authError}
-        onLogin={signIn}
-        onRegister={createAccount}
-        onModeChange={() => setAuthError('')}
-      />
+      <AuthPage onLogin={signIn} />
     )
   }
 
@@ -1614,7 +1773,7 @@ function App() {
             )}
             <span className={`topbar-status ${loadState}`}>
               <span />
-              {loadState === 'success' ? 'Connected' : loadState === 'loading' ? 'Syncing' : 'Offline'}
+              {loadState === 'success' ? 'Demo mode' : loadState === 'loading' ? 'Loading' : 'Offline'}
             </span>
             <div className="session-user">
               <span>{currentUser.email}</span>
@@ -1622,7 +1781,6 @@ function App() {
             </div>
             <button
               className="text-button sign-out-button"
-              disabled={authBusy}
               onClick={signOut}
               type="button"
             >
@@ -1637,7 +1795,7 @@ function App() {
               tasks={tasks}
               loadState={loadState}
               loadError={loadError}
-              onRetry={() => setRetryCount((count) => count + 1)}
+              onRetry={() => {}}
               onToggleTask={toggleTask}
               onCreateTask={createTask}
               onDeleteTask={removeTask}
@@ -1657,11 +1815,11 @@ function App() {
               activities={activities}
               activityLoadState={activityLoadState}
               activityLoadError={activityLoadError}
-              onRetryActivity={() => setActivityRetryCount((count) => count + 1)}
+              onRetryActivity={() => {}}
               messages={chatMessages}
               chatLoadState={chatLoadState}
               chatLoadError={chatLoadError}
-              onRetryChat={() => setChatRetryCount((count) => count + 1)}
+              onRetryChat={() => {}}
               socketState={workspaceSocketState}
               onlineCount={onlineCount}
               currentUser={currentUser}
@@ -1673,7 +1831,7 @@ function App() {
               files={files}
               loadState={filesLoadState}
               loadError={filesLoadError}
-              onRetry={() => setFilesRetryCount((count) => count + 1)}
+              onRetry={() => {}}
               onUpload={uploadFile}
               onRename={renameFile}
               onDelete={removeFile}
@@ -1681,6 +1839,7 @@ function App() {
               operationError={fileOperationError}
             />
           )}
+          {activePage === 'documents' && <DocumentsPage />}
           {activePage === 'analytics' && (
             <AnalyticsPage tasks={tasks} loadState={loadState} />
           )}
@@ -1690,21 +1849,20 @@ function App() {
               onShowCompletedChange={() => setShowCompleted((value) => !value)}
               compactView={compactView}
               onCompactViewChange={() => setCompactView((value) => !value)}
-              loadState={loadState}
               currentUser={currentUser}
               users={users}
               usersLoadState={usersLoadState}
               usersLoadError={usersLoadError}
               usersOperationBusy={usersOperationBusy}
               usersOperationError={usersOperationError}
-              onRetryUsers={() => setUsersRetryCount((count) => count + 1)}
+              onRetryUsers={() => {}}
               onUserRoleChange={changeUserRole}
             />
           )}
 
           <footer className="workspace-footer">
             <span>Pulse AI · PulseWorks AI workspace</span>
-            <span>Workspace data and conversations from MongoDB</span>
+            <span>Demo tasks sync between tabs at this address</span>
           </footer>
         </div>
       </main>
